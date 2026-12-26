@@ -44,7 +44,7 @@ The terminal plays the current format, Reg M-D (`gen9championsbssregmd`).
 
 ## Studies
 
-The sections below were recorded in November and December 2026 on the previous format, Reg M-C (`gen9championsbssregmc`), from 1,500 replays, using the command-line tools further down. They're kept as recorded. Running the tools now uses whatever replays are on disk, so the numbers will reflect today's ladder rather than reproduce these.
+The sections below were recorded in November and December 2026 on the previous format, Reg M-C (`gen9championsbssregmc`), from 1,500 replays. They're kept as recorded.
 
 <p>
 <img src="https://play.pokemonshowdown.com/sprites/gen5/ceruledge.png" alt="Ceruledge" width="64">
@@ -138,39 +138,27 @@ Who a matchup favours explains 13.5% on its own, how fast it ends only 6.6%. Pla
 - **Hidden sets.** The engine doesn't know the opponent's moves, item or spread until they're revealed. It plays against a weighted ensemble of likely ladder sets, so a rare or illegal-looking set can fool it.
 - **The pilot.** On the author's ladder runs, a team the engine rated lower reached Master Ball rank while the higher-rated one stalled in Ultra Ball. Piloting is the likely difference, and it is the next thing to model.
 
-## The notebook
+## From the command line
 
-The engine and the studies are one notebook, `Champions.ipynb`, with a cell for each part. Open it in Jupyter and run only the cells you want, or run one from the command line by its name. They need Python only. Fetch replays first if the terminal hasn't already:
-
-```bash
-python3 terminal.py fetch_replays
-```
+The engine and the terminal are one file, `terminal.py`. Three more commands run without opening the app:
 
 ```bash
 python3 terminal.py watch
 ```
 
-Plays one ladder game turn by turn. Each turn prints both sides' options as a payoff table, the strategy the engine solved for each side, the clicks it drew and what happened. `watch 7 3` plays game 7 with seed 3, and `--force 2:0:1` replaces turn 2's clicks with option 0 for us and option 1 for them, then plays on from there.
+Plays one ladder game turn by turn. Each turn prints both sides' options as a payoff table, the strategy the engine solved for each side, the clicks it drew and what happened. `watch 7 3` plays game 7 with seed 3, and `--force 2:0:1` replaces turn 2's clicks with option 0 for us and option 1 for them, then plays on from there. The same command on the same replays prints the same result.
 
 ```bash
-python3 terminal.py compare_sets
+python3 terminal.py fetch_replays
 ```
 
-Rebuilds the sixth-slot table, about 10 minutes on 8 cores.
+Downloads more replays from Reg M-C, the format the studies used.
 
 ```bash
-python3 terminal.py turn_tables Golisopod Primarina
+python3 terminal.py test
 ```
 
-Prints the paired payoff tables from real ladder turns for any Pokémon.
-
-```bash
-python3 terminal.py fit_surface
-```
-
-Refits the switch model with 5-fold cross-validation by replay. This one needs numpy (`pip install -r requirements.txt`).
-
-`python3 terminal.py fetch_replays` downloads Reg M-C replays, the format the studies used. Every command runs with a fixed hash seed, so the same command on the same replays prints the same result.
+Runs the engine's self-checks.
 
 ## Data and credit
 

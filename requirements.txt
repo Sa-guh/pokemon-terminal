@@ -1,1 +1,0 @@
-numpy==2.0.2  # only for: python3 terminal.py fit_surface

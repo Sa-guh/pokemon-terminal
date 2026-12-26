@@ -11,31 +11,31 @@
 """Pokémon terminal: Showdown runs the battle, the engine reads every turn.
 
   python3 terminal.py [port]          then open http://127.0.0.1:8777
+  python3 terminal.py watch [game] [seed]      one ladder game, every turn in full
+  python3 terminal.py fetch_replays            more public replays
+  python3 terminal.py test                     the engine's self-checks
 
 Two modes:
   Play   you pick moves for your side; the engine plays the other side and shows you its read of every turn.
   Watch  the engine plays both sides; step through turns or let it run.
 
 The battle itself is Pokémon Showdown's simulator (data/simulator, MIT), run as a child process, so every move, ability and
-item resolves exactly as on the ladder. The engine (Champions.ipynb) mirrors the battle state each turn, builds the payoff table of
+item resolves exactly as on the ladder. The engine (the first half of this file) mirrors the battle state each turn, builds the payoff table of
 both sides' options, solves it for each side's mixed strategy and, for an engine-controlled side, draws its click from that mix.
 Sprites are shown from Pokémon Showdown's servers and are not stored here.
 """
 import os, sys
 if os.environ.get("PYTHONHASHSEED") != "0":
     os.environ["PYTHONHASHSEED"] = "0"; os.execv(sys.executable, [sys.executable] + sys.argv)
-import copy, io, json, random, re, subprocess, threading, time, contextlib, glob, gzip, traceback, urllib.request, collections, hashlib, math
+import collections, contextlib, copy, glob, gzip, hashlib, io, itertools, json, math, random, re, subprocess, threading, time, traceback, urllib.request
+from types import SimpleNamespace
+from collections import Counter, defaultdict
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(ROOT, "Champions.ipynb"), encoding="utf-8") as _f:
-    exec("".join(next(c["source"] for c in json.load(_f)["cells"] if c["id"] == "setup")))
-if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in CELLS.src:
-    import types, multiprocessing, fetch_replays
-    fetch_replays.usage(ROOT); multiprocessing.set_start_method("fork"); sys.argv = sys.argv[1:]
-    _m = sys.modules["__main__"] = types.ModuleType("__main__"); _m.__file__ = os.path.join(ROOT, "cells", sys.argv[0]); _m.__loader__ = CELLS
-    exec(compile(CELLS.src[sys.argv[0]], f"<{sys.argv[0]}>", "exec"), _m.__dict__); sys.exit()
-import fetch_replays as FR
+_seen = set(globals())
+def part(**also):
+    new = {k: v for k, v in globals().items() if k not in _seen}; _seen.update(new); return SimpleNamespace(**{**new, **also})
 
 # The cut and the seeing are reciprocal: avalokitesvara(yamantaka(x, k), k) == x for any text and any key, so together
 # they do nothing. The seal is the seven lines above, cut by a name in this file. The key is the name of the format it plays.
@@ -57,10 +57,1624 @@ def avalokitesvara(x, key):
 _SEAL = ' p  vgrno\na .yesd ed,oe t rdilvg  a Wsevlbc  m nirahmWtas  Whrswti .ttṃhe ,eoeaed.egsrmoaerretpeadui be\neegircd \n  w    ehowir eeroos \n p yerr āwraieiedeWca\n seets  wrs teeseeappts igsennaaehtc  o. oee . heehsonggsoākt aWiahhsti efhtntlvdnw mWwofo aabhoant.n, sehsWt   usrnashio.n ,rtāāevaci   dtrei ant \nswara\nwaa asreaaad'
 assert avalokitesvara(yamantaka(_SEAL, 'ŚŪNYATĀ'), 'ŚŪNYATĀ') == _SEAL
 
-if __name__ == "__main__": FR.usage(ROOT); FR.first_run("gen9championsbssregmd", os.path.join(ROOT, "data", "replays"))
-with contextlib.redirect_stdout(io.StringIO()):
-    import battle as Bt, versions as Vs, watch as W
-mu = Bt.mu
+UA = {"User-Agent": "pokemon-terminal (open-source research tool)"}
+FIRST_RUN = 300
+ID = re.compile(r"[a-z0-9]+-\d+")
+
+def _get(url):
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30))
+
+def count(out):
+    d = os.path.join(out, "logs")
+    return len([f for f in os.listdir(d) if f.endswith(".json.gz")]) if os.path.isdir(d) else 0
+
+def update(fmt, out, pages=2, maxlogs=60, say=None):
+    os.makedirs(os.path.join(out, "logs"), exist_ok=True)
+    idx_path = os.path.join(out, "index.json")
+    try: idx = json.load(open(idx_path))
+    except (OSError, ValueError): idx = []
+    seen = {r["id"] for r in idx}; n = 0; before = None
+    for _ in range(pages):
+        try: batch = _get(f"https://replay.pokemonshowdown.com/search.json?format={fmt}" + (f"&before={before}" if before else ""))
+        except Exception as e:
+            if say: say(f"replay index unavailable ({e}); trying again later")
+            break
+        if not batch: break
+        for r in batch:
+            rid = str(r.get("id", ""))
+            if not ID.fullmatch(rid): continue
+            if rid not in seen: seen.add(rid); idx.append({k: r.get(k) for k in ("id", "uploadtime", "format", "rating")})
+            path = os.path.join(out, "logs", rid + ".json.gz")
+            if os.path.exists(path) or n >= maxlogs: continue
+            try:
+                d = _get(f"https://replay.pokemonshowdown.com/{rid}.json")
+                with gzip.open(path, "wt") as fh:
+                    json.dump({"id": d.get("id"), "rating": d.get("rating"), "log": d.get("log")}, fh)
+                n += 1
+                if say and n % 25 == 0: say(f"  {n} replays saved")
+            except Exception:
+                pass
+            time.sleep(0.5)
+        if n >= maxlogs: break
+        before = min(r["uploadtime"] for r in batch); time.sleep(1.0)
+    json.dump(idx, open(idx_path, "w"))
+    return n
+
+fetch_USAGE = "2026-10/chaos/gen9championsbssregmc-1630.json"
+USAGE_SHA256 = "e207d0667a69a0dcf9505f4911ff771db00c9d11a8c81f970595161680e7e272"
+
+def usage(root):
+    import hashlib
+    path = os.path.join(root, "data", "smogon", "chaos", fetch_USAGE.replace("/chaos/", "/") + ".gz")
+    if os.path.exists(path): return
+    print(f"First run: downloading Smogon usage statistics ({fetch_USAGE}).", flush=True)
+    raw = urllib.request.urlopen(urllib.request.Request("https://www.smogon.com/stats/" + fetch_USAGE, headers=UA), timeout=120).read()
+    if hashlib.sha256(raw).hexdigest() != USAGE_SHA256:
+        sys.exit("The Smogon usage file has changed since this release was tested. Please open an issue.")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with gzip.open(path, "wb") as fh: fh.write(raw)
+
+def first_run(fmt, out):
+    have = count(out)
+    if have >= FIRST_RUN: return 0
+    say = lambda s: print(s, flush=True)
+    say(f"First run: downloading {FIRST_RUN - have} recent public replays from Pokémon Showdown ({fmt}).")
+    say("This takes a few minutes once; after that the terminal keeps them up to date in the background.")
+    n = update(fmt, out, pages=50, maxlogs=FIRST_RUN - have, say=say)
+    if count(out) == 0:
+        sys.exit("Could not download any replays. Check the internet connection and start the terminal again.")
+    say(f"Saved {n} replays.")
+    return n
+
+FR = part(USAGE=fetch_USAGE)
+
+if __name__ == "__main__":
+    FR.usage(ROOT)
+    if sys.argv[1:2] == ["fetch_replays"]:
+        fmt, out, pages, logs = sys.argv[2:6] if len(sys.argv) > 5 else ("gen9championsbssregmc", os.path.join(ROOT, "data", "replays"), 20, (sys.argv[2:3] or [1500])[0])
+        print("logs fetched", FR.update(fmt, out, int(pages), int(logs), say=print)); sys.exit()
+    FR.first_run("gen9championsbssregmd", os.path.join(ROOT, "data", "replays"))
+
+E = {
+ "Normal":{"Rock":.5,"Ghost":0,"Steel":.5},
+ "Fire":{"Fire":.5,"Water":.5,"Grass":2,"Ice":2,"Bug":2,"Rock":.5,"Dragon":.5,"Steel":2},
+ "Water":{"Fire":2,"Water":.5,"Grass":.5,"Ground":2,"Rock":2,"Dragon":.5},
+ "Electric":{"Water":2,"Electric":.5,"Grass":.5,"Ground":0,"Flying":2,"Dragon":.5},
+ "Grass":{"Fire":.5,"Water":2,"Grass":.5,"Poison":.5,"Ground":2,"Flying":.5,"Bug":.5,"Rock":2,"Dragon":.5,"Steel":.5},
+ "Ice":{"Fire":.5,"Water":.5,"Grass":2,"Ice":.5,"Ground":2,"Flying":2,"Dragon":2,"Steel":.5},
+ "Fighting":{"Normal":2,"Ice":2,"Poison":.5,"Flying":.5,"Psychic":.5,"Bug":.5,"Rock":2,"Ghost":0,"Dark":2,"Steel":2,"Fairy":.5},
+ "Poison":{"Grass":2,"Poison":.5,"Ground":.5,"Rock":.5,"Ghost":.5,"Steel":0,"Fairy":2},
+ "Ground":{"Fire":2,"Electric":2,"Grass":.5,"Poison":2,"Flying":0,"Bug":.5,"Rock":2,"Steel":2},
+ "Flying":{"Electric":.5,"Grass":2,"Fighting":2,"Bug":2,"Rock":.5,"Steel":.5},
+ "Psychic":{"Fighting":2,"Poison":2,"Psychic":.5,"Dark":0,"Steel":.5},
+ "Bug":{"Fire":.5,"Grass":2,"Fighting":.5,"Poison":.5,"Flying":.5,"Psychic":2,"Ghost":.5,"Dark":2,"Steel":.5,"Fairy":.5},
+ "Rock":{"Fire":2,"Ice":2,"Fighting":.5,"Ground":.5,"Flying":2,"Bug":2,"Steel":.5},
+ "Ghost":{"Normal":0,"Psychic":2,"Ghost":2,"Dark":.5},
+ "Dragon":{"Dragon":2,"Steel":.5,"Fairy":0},
+ "Dark":{"Fighting":.5,"Psychic":2,"Ghost":2,"Dark":.5,"Fairy":.5},
+ "Steel":{"Fire":.5,"Water":.5,"Electric":.5,"Ice":2,"Rock":2,"Steel":.5,"Fairy":2},
+ "Fairy":{"Fire":.5,"Fighting":2,"Poison":.5,"Dragon":2,"Dark":2,"Steel":.5},
+}
+
+walls = part()
+
+P = json.load(open(f"{ROOT}/data/showdown/pokedex.json")); M = json.load(open(f"{ROOT}/data/showdown/moves.json"))
+
+def eff(t, types, abil=""):
+    if t == "Ground" and abil in ("Levitate",): return 0
+    if t == "Water" and abil in ("Water Absorb", "Storm Drain"): return 0
+    if t == "Electric" and abil in ("Lightning Rod", "Volt Absorb", "Motor Drive"): return 0
+    if t == "Grass" and abil == "Sap Sipper": return 0
+    if t == "Fire" and abil == "Flash Fire": return 0
+    m = 1.0
+    for d in types: m *= E[t].get(d, 1)
+    return m
+NAT = {"Adamant":("atk","spa"),"Jolly":("spe","spa"),"Modest":("spa","atk"),"Timid":("spe","atk"),"Bold":("def","atk"),"Impish":("def","spa"),
+       "Calm":("spd","atk"),"Careful":("spd","spa"),"Brave":("atk","spe"),"Quiet":("spa","spe"),"Relaxed":("def","spe"),"Sassy":("spd","spe"),
+       "Naughty":("atk","spd"),"Rash":("spa","spd"),"Lonely":("atk","def"),"Mild":("spa","def"),"Hasty":("spe","def"),"Naive":("spe","spd")}
+KEYS = ["hp","atk","def","spa","spd","spe"]
+def stats(sid, spread):
+    b = P[sid]["baseStats"]; nat, sp = spread.split(":"); sp = list(map(int, sp.split("/")))
+    up, dn = NAT.get(nat, (None, None)); s = {}
+    for i, k in enumerate(KEYS):
+        if k == "hp": s[k] = b[k] + 75 + sp[i]
+        else: s[k] = math.floor((b[k] + 20 + sp[i]) * (1.1 if k == up else 0.9 if k == dn else 1.0))
+    return s
+SPECIAL_BP = {"tripleaxel":120,"scaleshot":87,"watershuriken":45,"bulletseed":87,"rockblast":87,"iciclespear":87,"dualwingbeat":80,"grassknot":80,"lowkick":80,
+              "lastrespects":75,"ragefist":75,"storedpower":60,"hex":65,"weatherball":50,"knockoff":97,"heavyslam":80,"heatcrash":80,"electroball":80,
+              "acrobatics":110,"facade":70,"terrainpulse":50,"flowertrick":105,"zapcannon":120,"focusblast":120,"suckerpunch":70,"poltergeist":110}
+def move_info(mid):
+    m = M.get(mid)
+    if not m or m["category"] == "Status": return None
+    return m["type"], SPECIAL_BP.get(mid, m["basePower"]), m["category"], mid
+
+TEAM = {
+ "Raichu-Y":("raichumegay","No Guard","Timid:2/0/0/32/0/32",["zapcannon","focusblast","grassknot","voltswitch"],1.0),
+ "Garchomp":("garchomp","Rough Skin","Jolly:2/32/0/0/0/32",["earthquake","scaleshot","rocktomb"],1.0),
+ "Greninja":("greninja","Protean","Modest:2/0/0/32/0/32",["darkpulse","icebeam","sludgewave","watershuriken"],1.0),
+ "Meowscarada":("meowscarada","Protean","Jolly:2/32/0/0/0/32",["flowertrick","knockoff","tripleaxel","uturn"],1.5),
+ "Corviknight":("corviknight","Mirror Armor","Impish:32/0/32/0/2/0",["bodypress","ironhead"],1.0),
+ "Umbreon":("umbreon","Inner Focus","Bold:32/0/32/0/2/0",["foulplay"],1.0),
+}
+def sid_of(name): return re.sub(r"[^a-z0-9]", "", name.lower())
+
+mu = part(HERE=ROOT)
+
+BOX = {
+ "Greninja": mu.TEAM["Greninja"], "Meowscarada": mu.TEAM["Meowscarada"], "Corviknight": mu.TEAM["Corviknight"], "Umbreon": mu.TEAM["Umbreon"], "Garchomp": mu.TEAM["Garchomp"],
+ "Salamence": ("salamence","Intimidate","Modest:2/0/0/32/0/32",["flamethrower","dracometeor","hurricane"],1.0),
+ "Sylveon": ("sylveon","Pixilate","Modest:21/0/12/30/0/3",["hypervoice","mysticalfire","quickattack"],1.0),
+ "Gholdengo": ("gholdengo","Good as Gold","Timid:1/0/1/32/0/32",["makeitrain","shadowball","thunderbolt"],1.0),
+ "Basculegion": ("basculegion","Adaptability","Jolly:2/32/0/0/0/32",["wavecrash","lastrespects","aquajet","flipturn"],1.5),
+ "Rotom-Wash": ("rotomwash","Levitate","Bold:32/0/32/0/2/0",["hydropump","voltswitch"],1.0),
+ "Glimmora": ("glimmora","Toxic Debris","Timid:1/0/1/32/0/32",["powergem","earthpower","sludgewave"],1.0),
+ "Azumarill": ("azumarill","Huge Power","Adamant:31/32/0/0/3/0",["playrough","aquajet","liquidation","superpower"],1.0),
+ "Gyarados": ("gyarados","Intimidate","Impish:32/0/32/0/2/0",["powerwhip","avalanche","earthquake","waterfall"],1.0),
+ "Vaporeon": ("vaporeon","Water Absorb","Bold:32/0/32/0/2/0",["scald","icebeam"],1.0),
+ "Samurott-Hisui": ("samurotthisui","Sharpness","Adamant:2/32/0/0/0/32",["ceaselessedge","sacredsword","aquajet","suckerpunch"],1.0),
+}
+ts_MEGAS = {"Metagross-M": ("metagrossmega","Tough Claws","Adamant:26/32/0/0/0/8",["bulletpunch","psychicfangs","earthquake","icepunch"],1.0),
+         "Raichu-Y": mu.TEAM["Raichu-Y"]}
+
+ts = part(MEGAS=ts_MEGAS, mu=mu)
+
+PATH = os.path.join(ROOT,
+                    "data/smogon/chaos/2026-10/gen9championsbssregmc-1630.json.gz")
+EXTRA = {
+ "Volcarona": ("volcarona", "Flame Body", "Timid:2/0/0/32/0/32", ["fierydance", "bugbuzz", "gigadrain", "psychic"], 1.0),
+ "Archaludon": ("archaludon", "Stamina", "Timid:2/0/0/32/0/32", ["dracometeor", "thunderbolt", "flashcannon", "aurasphere"], 1.0),
+ "Excadrill": ("excadrill", "Mold Breaker", "Jolly:2/32/0/0/0/32", ["earthquake", "ironhead", "rockslide", "rapidspin"], 1.0),
+ "Kingambit": ("kingambit", "Supreme Overlord", "Adamant:32/32/2/0/0/0", ["suckerpunch", "kowtowcleave", "ironhead", "swordsdance"], 1.0),
+ "Garchomp-Z": ("garchompmegaz", "Levitate", "Timid:2/0/0/32/0/32", ["flamethrower", "earthpower", "dracometeor", "powergem"], 1.0),
+}
+
+loops = part(ts=ts)
+
+NEW = {
+ "Armarouge": ("armarouge", "Flash Fire", "Modest:2/0/0/32/0/32", ["armorcannon", "psyshock", "aurasphere", "energyball"], 1.0),
+ "Blaziken": ("blaziken", "Speed Boost", "Adamant:2/32/0/0/0/32", ["flareblitz", "closecombat", "knockoff", "thunderpunch"], 1.0),
+ "Delphox": ("delphox", "Magician", "Timid:2/0/0/32/0/32", ["flamethrower", "psyshock", "dazzlinggleam", "grassknot"], 1.0),
+ "Rillaboom": ("rillaboom", "Grassy Surge", "Adamant:2/32/0/0/0/32", ["grassyglide", "woodhammer", "highhorsepower", "knockoff"], 1.0),
+ "Toucannon": ("toucannon", "Skill Link", "Adamant:2/32/0/0/0/32", ["beakblast", "rockblast", "bulletseed", "temperflare"], 1.0),
+}
+
+tiers = part(L=loops, mu=mu, ts=ts)
+
+HEAL = {"recover", "roost", "slackoff", "softboiled", "milkdrink", "shoreup", "morningsun", "moonlight", "synthesis", "rest", "strengthsap", "wish", "healorder"}
+sim_STATUS = {"willowisp": "brn", "thunderwave": "par", "toxic": "tox", "spore": "slp", "sleeppowder": "slp", "glare": "par",
+          "hypnosis": "slp", "poisonpowder": "psn", "stunspore": "par", "nuzzle_": "par"}
+OTHER = {"leechseed", "taunt", "haze", "yawn", "encore"}
+POWDER = {"spore", "sleeppowder", "poisonpowder", "stunspore", "leechseed_"}
+FIRST = {"fakeout", "firstimpression"}
+RAMPAGE = {"outrage", "petaldance", "thrash", "ragingfury"}
+PROTECT = {"protect", "kingsshield", "spikyshield", "banefulbunker", "silktrap", "detect"}
+NOREPEAT = {"gigatonhammer", "bloodmoon"}
+TURNS = 40
+
+def removable(item):
+    return bool(item) and not (item != "eviolite" and item.endswith(("ite", "itex", "itey", "itez")))
+TYPE_ITEM = {"mysticwater": "Water", "charcoal": "Fire", "blackglasses": "Dark", "miracleseed": "Grass", "metalcoat": "Steel",
+             "dragonfang": "Dragon", "sharpbeak": "Flying", "hardstone": "Rock", "softsand": "Ground", "magnet": "Electric",
+             "nevermeltice": "Ice", "blackbelt": "Fighting", "poisonbarb": "Poison", "silverpowder": "Bug", "spelltag": "Ghost",
+             "twistedspoon": "Psychic", "silkscarf": "Normal", "fairyfeather": "Fairy"}
+BERRY = {"occaberry": "Fire", "passhoberry": "Water", "wacanberry": "Electric", "rindoberry": "Grass", "yacheberry": "Ice",
+         "chopleberry": "Fighting", "kebiaberry": "Poison", "shucaberry": "Ground", "cobaberry": "Flying", "payapaberry": "Psychic",
+         "tangaberry": "Bug", "chartiberry": "Rock", "kasibberry": "Ghost", "habanberry": "Dragon", "colburberry": "Dark",
+         "babiriberry": "Steel", "roseliberry": "Fairy"}
+
+class Set:
+    def __init__(s, name, types, abil, st, moves, item="", scarf=False):
+        s.name, s.types, s.abil, s.st, s.item = name, types, abil, st, item
+        s.moves = [m for m in moves if m in mu.M]
+        s.atk = [m for m in s.moves if mu.M[m]["category"] != "Status"]
+        s.scarf = scarf or item == "choicescarf"
+        s.setup = [m for m in s.moves if m in ("bellydrum", "curse", "focusenergy") or (mu.M[m]["category"] == "Status" and mu.M[m].get("boosts") and mu.M[m].get("target") == "self")]
+        s.status = [m for m in s.moves if m in sim_STATUS or m in OTHER]
+        s.heal = [m for m in s.moves if m in HEAL]
+        s.prot = [m for m in s.moves if m in PROTECT]
+        s.plans = s._plans()
+    def _plans(s):
+        if s.scarf or not s.atk: openings = [()]
+        else:
+            u = s.setup + s.status
+            openings = [()] + [(m,) for m in u] + [(m, m) for m in s.setup] + [(m, m, m) for m in s.setup] \
+                       + [p for p in itertools.permutations(u, 2) if p[0] != p[1]]
+        if "fakeout" in s.atk: openings = [("fakeout",) + o for o in openings] + openings
+        heals = [False, True] if s.heal else [False]
+        plans = [(o, h, False) for o in openings for h in heals]
+        if "suckerpunch" in s.atk and len(s.atk) > 1: plans += [(o, h, True) for o, h, _ in plans]
+        if s.prot and s.atk: plans += [(o + ("*alt",), h, k) for o, h, k in plans]
+        return plans
+    def stall(s): return bool(s.heal) or any(m in sim_STATUS or m == "leechseed" for m in s.moves)
+
+def stage(n): return (2 + n) / 2 if n >= 0 else 2 / (2 - n)
+
+class Side:
+    def __init__(x, s, plan):
+        x.s, x.plan = s, plan; x.hp = 1.0; x.b = collections.Counter(); x.status = None; x.sleep = 0; x.tox = 0
+        x.item = s.item; x.disguise = s.abil == "Disguise"; x.seeded = False; x.taunt = 0; x.lock = None
+        x.recharge = False; x.wish = 0; x.turn = 0; x.flinch = False; x.drowsy = 0; x.hit = False
+        x.protecting = False; x.prot_last = False; x.last = None
+        x.focus = False
+        x.sub = 0.0
+        x.encore = 0; x.force_hit = None
+        if s.abil == "Stance Change":
+            sp = getattr(s, "spread", None); bs = Set(s.name, s.types, s.abil, s.st, s.moves, s.item); x.shield = s
+            if sp: bs.st = mu.stats("aegislashblade", sp)
+            else: bs.st = {k: v + {"atk": 90, "spa": 90, "def": -90, "spd": -90}.get(k, 0) for k, v in s.st.items()}
+            x.blade = bs
+
+def boost(x, deltas):
+    for k, v in deltas.items():
+        if x.s.abil == "Contrary": v = -v
+        if x.s.abil == "Simple": v *= 2
+        x.b[k] = max(-6, min(6, x.b[k] + v))
+
+def speed(x):
+    v = x.s.st["spe"] * stage(x.b["spe"]) * (1.5 if x.s.scarf else 1)
+    if getattr(getattr(x, "team", None), "tw", 0): v *= 2
+    if x.s.abil == "Unburden" and x.s.item and not x.item: v *= 2
+    return v * 0.5 if x.status == "par" else v
+
+ROLL = None
+
+def hit_chance(a, d, mid):
+    m = mu.M[mid]; acc = m.get("accuracy", True)
+    if acc is True or "No Guard" in (a.s.abil, d.s.abil) or (mid == "toxic" and "Poison" in a.s.types): return 1.0
+    acc /= 100
+    if a.item == "widelens": acc *= 1.1
+    if a.s.abil == "Compound Eyes": acc *= 1.3
+    if a.s.abil == "Hustle" and m["category"] == "Physical": acc *= 0.8
+    return min(1.0, acc)
+
+def hits(a, d, mid):
+    m = mu.M[mid]; mh = m.get("multihit")
+    if not mh: return 1.0, 1
+    if m.get("multiaccuracy"):
+        p = 1.0 if a.s.abil == "Skill Link" else hit_chance(a, d, mid)
+        if mid in ("tripleaxel", "triplekick"): return p + 2 * p ** 2 + 3 * p ** 3, p + p ** 2 + p ** 3
+        n = 4 if a.item == "loadeddice" else 1
+        e = sum(1 if k < n else p ** (k - n + 1) for k in range(mh if isinstance(mh, int) else mh[1])) * (p if n > 1 else 1)
+        return e, e
+    if isinstance(mh, int): return float(mh), mh
+    lo, hi = mh
+    e = hi if a.s.abil == "Skill Link" else (4.5 if hi == 5 else (lo + hi) / 2) if a.item == "loadeddice" else 3.1 if (lo, hi) == (2, 5) else (lo + hi) / 2
+    return float(e), e
+
+_DMG = {}
+def damage(a, d, mid, field):
+    k = (mid, a.s, a.item, a.status, tuple(a.b.items()), d.s, d.item, d.status, d.hp >= 1.0, d.hit,
+         getattr(d, "reflect", False), getattr(d, "lscreen", False), tuple(d.b.items()), frozenset(field), getattr(a, "focus", False))
+    v = _DMG.get(k)
+    if v is None:
+        if len(_DMG) > 500000: _DMG.clear()
+        v = _damage(a, d, mid, field) if can_spend(a, mid) else 0.0
+        if not isinstance(v, tuple): v = (v, v, 0.0)
+        _DMG[k] = v
+    n, c, p = v
+    if p <= 0: return n
+    if sim.ROLL is not None: return c if sim.ROLL.random() < p else n
+    return (1 - p) * n + p * c
+
+CRIT = {"on": True}
+def crit_chance(a, d, mid):
+    m = mu.M[mid]
+    if not CRIT["on"] or d.s.abil in ("Battle Armor", "Shell Armor"): return 0.0
+    if m.get("willCrit"): return 1.0
+    st = (2 if getattr(a, "focus", False) else 0) + (a.item in ("scopelens", "razorclaw")) + (a.s.abil == "Super Luck") + max(0, m.get("critRatio", 1) - 1)
+    return (1 / 24, 1 / 8, 1 / 2, 1.0)[min(st, 3)]
+
+def _damage(a, d, mid, field):
+    m = mu.M[mid]; info = mu.move_info(mid)
+    if not info: return 0.0
+    if a.s.abil == "Mega Sol": field = (set(field) - {"rain"}) | {"sun"}
+    t, bp, cat, _ = info
+    if mu.M[mid].get("multihit"): bp = mu.M[mid]["basePower"]
+    if mid == "knockoff": bp = 97 if removable(d.item) else 65
+    if mid == "storedpower": bp = 20 + 20 * sum(v for v in a.b.values() if v > 0)
+    if mid == "hex" and d.status: bp = 130
+    if mid in ("lowkick", "grassknot"): bp = 80
+    if mid == "solarbeam" and "sun" not in field: bp = 60
+    if mu.M[mid].get("damage") == "level":
+        return 0.0 if mu.eff(t, d.s.types) == 0 else 50 / d.s.st["hp"]
+    if mid in ("heavyslam", "heatcrash"):
+        wt = lambda x: mu.P.get(mu.sid_of(x.s.name), {}).get("weightkg", 100)
+        r = wt(a) / max(wt(d), 0.1); bp = 120 if r >= 5 else 100 if r >= 4 else 80 if r >= 3 else 60 if r >= 2 else 40
+    if bp <= 0: return 0.0
+    da = d.s.abil if a.s.abil != "Mold Breaker" else ""
+    mod = 1.0
+    if t == "Normal" and a.s.abil in ("Pixilate", "Aerilate", "Refrigerate", "Galvanize"):
+        t = {"Pixilate": "Fairy", "Aerilate": "Flying", "Refrigerate": "Ice", "Galvanize": "Electric"}[a.s.abil]; mod *= 1.2
+    if mid == "weatherball" and ("sun" in field or "rain" in field): t = "Fire" if "sun" in field else "Water"; bp = 100
+    ak = "atk" if cat == "Physical" else "spa"
+    if mid == "bodypress": ak = "def"
+    src = d if mid == "foulplay" else a
+    an = src.b[ak]; dk = "def" if cat == "Physical" or mid in ("psyshock", "psystrike") else "spd"; dn = d.b[dk]
+    if da == "Unaware": an = 0
+    if a.s.abil == "Unaware": dn = 0
+    A = src.s.st[ak] * stage(an); D = d.s.st[dk] * stage(dn)
+    Ac = src.s.st[ak] * stage(max(an, 0)); Dc = d.s.st[dk] * stage(min(dn, 0))
+    if "snow" in field and "Ice" in d.s.types and dk == "def": D *= 1.5; Dc *= 1.5
+    if a.s.abil == "Huge Power" and cat == "Physical": A *= 2; Ac *= 2
+    if a.s.abil == "Guts" and a.status and cat == "Physical": A *= 1.5; Ac *= 1.5
+    if a.s.abil == "Toxic Boost" and a.status in ("psn", "tox") and cat == "Physical": A *= 1.5; Ac *= 1.5
+    if a.s.abil == "Transistor" and t == "Electric": mod *= 1.3
+    if a.s.abil == "Dragon's Maw" and t == "Dragon": mod *= 1.5
+    if a.s.abil == "Tough Claws" and cat == "Physical": mod *= 1.3
+    if a.s.abil == "Sharpness" and m.get("flags", {}).get("slicing"): mod *= 1.5
+    if a.s.abil == "Fairy Aura" and t == "Fairy": mod *= 1.33
+    if a.status == "brn" and cat == "Physical" and a.s.abil != "Guts" and mid != "facade": mod *= 0.5
+    if "sun" in field: mod *= {"Fire": 1.5, "Water": 0.5}.get(t, 1)
+    if "rain" in field: mod *= {"Water": 1.5, "Fire": 0.5}.get(t, 1)
+    if "grassy" in field and t == "Grass" and grounded(a): mod *= 1.3
+    if "grassy" in field and mid in ("earthquake", "bulldoze") and grounded(d): mod *= 0.5
+    if da == "Multiscale" and d.hp >= 1.0: mod *= 0.5
+    if da == "Thick Fat" and t in ("Fire", "Ice"): mod *= 0.5
+    stab = 2.0 if a.s.abil == "Adaptability" and t in a.s.types else 1.5 if (t in a.s.types or (a.s.abil in ("Protean", "Libero") and not getattr(a, "lib", False))) else 1.0
+    e = mu.eff(t, d.s.types, da)
+    if da == "Levitate" and t == "Ground": e = 0
+    if t == "Ground" and d.item == "airballoon" and not d.hit: return 0.0
+    if e == 0: return 0.0
+    if a.item == "lifeorb": mod *= 1.3
+    if a.s.abil == "Iron Fist" and mu.M[mid].get("flags", {}).get("punch"): mod *= 1.2
+    if a.item == "choiceband" and cat == "Physical": mod *= 1.5
+    if a.item == "choicespecs" and cat == "Special": mod *= 1.5
+    if TYPE_ITEM.get(a.item) == t: mod *= 1.2
+    if a.item.endswith("gem") and a.item[:-3] == t.lower(): mod *= 1.3
+    if a.item == "expertbelt" and e > 1: mod *= 1.2
+    if a.item == "muscleband" and cat == "Physical": mod *= 1.1
+    if d.item == "assaultvest" and cat == "Special": mod /= 1.5
+    scr = (cat == "Physical" and getattr(d, "reflect", False)) or (cat == "Special" and getattr(d, "lscreen", False))
+    if BERRY.get(d.item) == t and e > 1: mod *= 0.5
+    h = hits(a, d, mid)[0] / d.s.st["hp"]
+    n = (((22 * bp * A / D) / 50) + 2) * stab * e * mod * (0.5 if scr else 1.0) * h
+    c = (((22 * bp * Ac / Dc) / 50) + 2) * stab * e * mod * (2.25 if a.s.abil == "Sniper" else 1.5) * h
+    return n, c, crit_chance(a, d, mid)
+
+def grounded(x): return "Flying" not in x.s.types and x.s.abil != "Levitate"
+
+def priority(a, d, mid, field):
+    m = mu.M[mid]; p = m.get("priority", 0)
+    if a.s.abil == "Prankster" and m["category"] == "Status": p += 1
+    if a.s.abil == "Gale Wings" and m.get("type") == "Flying" and a.hp >= 1.0: p += 1
+    if mid == "grassyglide" and "grassy" in field and grounded(a): p += 1
+    if "psychic" in field and p > 0 and grounded(d) and m.get("target") != "self": p = -99
+    if p > 0 and d.s.abil in ("Armor Tail", "Queenly Majesty", "Dazzling") and a.s.abil != "Mold Breaker" and m.get("target") != "self": p = -99
+    return p
+
+def choose(a, d, field):
+    if a.lock: return a.lock
+    opening, heals, nosucker = a.plan
+    alt = bool(opening) and opening[-1] == "*alt"
+    if alt: opening = opening[:-1]
+    if alt and a.turn >= len(opening) and a.last in a.s.atk and not a.prot_last and not a.taunt: return a.s.prot[0]
+    if a.turn < len(opening):
+        m = opening[a.turn]
+        if not (a.taunt and mu.M[m]["category"] == "Status"): return m
+    if heals and a.hp <= 0.55 and not a.taunt and not (a.s.heal[0] == "wish" and a.wish): return a.s.heal[0]
+    atk = [m for m in a.s.atk if not (m in FIRST and a.turn > 0) and not (nosucker and m == "suckerpunch") and not (m in NOREPEAT and a.last == m)]
+    if not atk:
+        return a.s.moves[0] if a.s.moves and not a.taunt else None
+    hits = {m: damage(a, d, m, field) for m in atk}
+    for m in atk:
+        if hits[m] >= d.hp and priority(a, d, m, field) > 0: return m
+    return max(atk, key=lambda m: hits[m] * (0.5 if mu.M[m].get("flags", {}).get("recharge") else 1))
+
+def inflict(a, d, cond):
+    ty = d.s.types
+    if d.status or (cond == "brn" and ("Fire" in ty or d.s.abil == "Water Veil")) or (cond == "par" and "Electric" in ty): return False
+    if cond in ("psn", "tox") and ({"Poison", "Steel"} & set(ty)) and a.s.abil != "Corrosion": return False
+    if cond == "slp" and d.s.abil in ("Insomnia", "Vital Spirit"): return False
+    d.status = cond
+    if cond == "slp": d.sleep = 2
+    if d.item == "lumberry": d.status = None; d.sleep = 0; d.item = ""
+    return True
+
+def hurt(x, amount):
+    x.hp -= amount
+    if x.hp > 0 and x.item == "sitrusberry" and x.hp <= 0.5: x.hp += 0.25; x.item = ""
+
+def orb(x):
+    if x.hp <= 0 or x.status is not None: return
+    if x.item == "toxicorb" and not {"Poison", "Steel"} & set(x.s.types): x.status = "tox"; x.tox = 0
+    elif x.item == "flameorb" and "Fire" not in x.s.types and x.s.abil != "Water Veil": x.status = "brn"
+
+def landed(a, d, mid):
+    p = hit_chance(a, d, mid)
+    if p >= 1: return True
+    h = a.force_hit; a.force_hit = None
+    if h is None and sim.ROLL is not None: h = sim.ROLL.random() < p
+    return h is not False
+
+def unencore(x):
+    if getattr(x, "rage", 0):
+        x.rage -= 1
+        if not x.rage and not x.encore and not (x.s.scarf or x.item in ("choiceband", "choicespecs")): x.lock = None
+    if x.encore:
+        x.encore -= 1
+        if not x.encore and not (x.s.scarf or x.item in ("choiceband", "choicespecs")): x.lock = None
+
+_LIB = {}
+def libero(a, mtype):
+    if a.s.abil not in ("Protean", "Libero") or getattr(a, "lib", False): return
+    a.lib = True
+    if list(a.s.types) == [mtype]: return
+    k = (id(a.s), mtype); ns = _LIB.get(k)
+    if ns is None:
+        ns = copy.copy(a.s); ns.types = [mtype]; _LIB[k] = ns
+    if getattr(a, "orig_s", None) is None: a.orig_s = a.s
+    a.s = ns
+
+SPEND = {"doubleshock": "Electric", "burnup": "Fire"}
+def retype(a, types):
+    types = [t for t in types if t != "???"]
+    if list(a.s.types) == types: return
+    k = (id(a.s), tuple(types)); ns = _LIB.get(k)
+    if ns is None: ns = copy.copy(a.s); ns.types = list(types); _LIB[k] = ns
+    if getattr(a, "orig_s", None) is None: a.orig_s = a.s
+    a.s = ns
+def can_spend(a, mid): return mid not in SPEND or SPEND[mid] in a.s.types
+
+def act(a, d, mid, dmid, acted, field):
+    m = mu.M[mid]
+    if mid in PROTECT:
+        libero(a, m["type"])
+        ok = not a.prot_last; a.prot_last = ok; a.protecting = ok; a.last = mid
+        if ok and a.s.abil == "Stance Change": a.s = a.shield
+        return
+    a.prot_last = False; a.last = mid
+    libero(a, m["type"])
+    if d.protecting and m.get("target") not in ("self", "allySide", "all") and (m["category"] != "Status" or d.last not in ("kingsshield", "silktrap")):
+        if m.get("flags", {}).get("contact") and m["category"] != "Status":
+            if d.last == "kingsshield": boost(a, {"atk": -1})
+            elif d.last == "spikyshield": hurt(a, 1 / 8)
+            elif d.last == "banefulbunker": inflict(d, a, "psn")
+            elif d.last == "silktrap": boost(a, {"spe": -1})
+        return
+    if a.s.abil == "Stance Change" and m["category"] != "Status": a.s = a.blade
+    if mid == "focusenergy": a.focus = True; return
+    if a.s.scarf or a.item in ("choiceband", "choicespecs"): a.lock = mid
+    if mid in RAMPAGE and not getattr(a, "rage", 0): a.rage = 2; a.lock = mid
+    if m["category"] == "Status":
+        if a.taunt: return
+        if mid == "painsplit":
+            if getattr(d, "sub", 0) > 0 or d.hp <= 0: return
+            ma, md = a.s.st["hp"], d.s.st["hp"]; avg = (a.hp * ma + d.hp * md) / 2
+            a.hp = min(1.0, avg / ma); d.hp = min(1.0, avg / md); return
+        if mid in HEAL:
+            if mid == "rest":
+                if a.hp < 1: a.hp = 1.0; a.status = "slp"; a.sleep = 2
+                if a.item in ("chestoberry", "lumberry"): a.status = None; a.sleep = 0; a.item = ""
+            elif mid == "strengthsap": a.hp = min(1, a.hp + d.s.st["atk"] * stage(d.b["atk"]) / a.s.st["hp"]); boost(d, {"atk": -1})
+            elif mid == "wish": a.wish = 2
+            else: a.hp = min(1, a.hp + (2 / 3 if "sun" in field and mid in ("morningsun", "moonlight", "synthesis") else 0.5))
+            return
+        if mid == "bellydrum":
+            if a.hp > 0.5 and a.b["atk"] < 6: a.b["atk"] = 6; hurt(a, 0.5)
+            return
+        if mid == "curse" and "Ghost" not in a.s.types:
+            boost(a, {"atk": 1, "def": 1, "spe": -1}); return
+        if mid == "substitute":
+            if a.sub <= 0 and a.hp > 0.25: a.hp -= 0.25; a.sub = 0.25
+            return
+        if m.get("target") == "self":
+            if m.get("boosts"): boost(a, m["boosts"])
+            return
+        if mid == "haze": a.b.clear(); d.b.clear(); return
+        if a.s.abil != "Mold Breaker":
+            if d.s.abil == "Good as Gold": return
+            if d.s.abil == "Magic Bounce": a, d = d, a
+        if a.s.abil == "Prankster" and "Dark" in d.s.types: return
+        if mid in POWDER | {"leechseed"} and "Grass" in d.s.types: return
+        if d.sub > 0 and not m.get("flags", {}).get("sound") and a.s.abil != "Infiltrator": return
+        if not landed(a, d, mid): return
+        if mid == "memento":
+            if d.s.abil not in ("Clear Body", "White Smoke", "Full Metal Body"): boost(d, {"atk": -2, "spa": -2})
+            a.hp = 0; return
+        if mid == "encore":
+            if d.last and d.last in d.s.moves and d.last != "encore" and not d.encore: d.encore = 3; d.lock = d.last
+            return
+        if mid == "taunt": d.taunt = 3
+        elif mid == "yawn":
+            if not d.status and not d.drowsy and d.s.abil not in ("Insomnia", "Vital Spirit"): d.drowsy = 2
+        elif mid == "leechseed": d.seeded = True
+        elif mid in sim_STATUS:
+            if mid in ("thunderwave",) and mu.eff("Electric", d.s.types) == 0: return
+            inflict(a, d, sim_STATUS[mid])
+        return
+    if mid == "suckerpunch" and (acted or dmid is None or mu.M[dmid]["category"] == "Status"): return
+    if mid in FIRST and a.turn > 0: return
+    p = 1.0 if m.get("multiaccuracy") else hit_chance(a, d, mid); scale = 1.0
+    if p < 1:
+        h = a.force_hit
+        if h is None and sim.ROLL is not None: h = sim.ROLL.random() < p
+        crash = m.get("hasCrashDamage") and a.s.abil != "Magic Guard"
+        if h is False:
+            if crash: hurt(a, 0.5)
+            return
+        if h is None:
+            scale = p
+            if crash: hurt(a, 0.5 * (1 - p))
+    a.force_hit = None
+    dealt = damage(a, d, mid, field) * scale
+    nh = hits(a, d, mid)[1]
+    if a.item.endswith("gem") and a.item[:-3] == m["type"].lower() and dealt > 0: a.item = ""
+    if dealt <= 0: return
+    if mid in SPEND: retype(a, [t for t in a.s.types if t != SPEND[mid]])
+    if d.sub > 0 and not m.get("flags", {}).get("sound") and a.s.abil != "Infiltrator":
+        d.sub = max(0.0, d.sub - dealt)
+        if a.item == "lifeorb" and a.s.abil not in ("Magic Guard", "Sheer Force"): hurt(a, 0.1)
+        if m.get("self", {}).get("boosts"): boost(a, m["self"]["boosts"])
+        if m.get("flags", {}).get("recharge"): a.recharge = True
+        return
+    contact = m.get("flags", {}).get("contact")
+    if d.disguise and a.s.abil != "Mold Breaker":
+        d.disguise = False; hurt(d, 0.125); dealt = dealt * (nh - 1) / nh if nh > 1 else 0
+        if dealt > 0: hurt(d, min(dealt, d.hp))
+    else:
+        if d.hp >= 1.0 and dealt >= 1.0 and nh < 2 and (d.s.abil == "Sturdy" or d.item == "focussash"):
+            dealt = d.hp - 0.01
+            if d.item == "focussash": d.item = ""
+        dealt = min(dealt, d.hp); hurt(d, dealt)
+        if d.hp > 0 and d.item == "weaknesspolicy" and mu.eff(m["type"], d.s.types) > 1: boost(d, {"atk": 2, "spa": 2}); d.item = ""
+    d.hit = True
+    if mid == "knockoff" and removable(d.item): d.item = ""
+    if d.hp > 0 and d.s.abil == "Stamina": boost(d, {"def": 1})
+    if d.hp > 0 and d.s.abil == "Justified" and m["type"] == "Dark": boost(d, {"atk": 1})
+    if d.hp > 0 and d.s.abil == "Water Compaction" and m["type"] == "Water": boost(d, {"def": 2})
+    if d.hp > 0 and d.s.abil == "Weak Armor" and m["category"] == "Physical": boost(d, {"def": -1, "spe": 2})
+    if a.item == "lifeorb" and a.s.abil not in ("Magic Guard", "Sheer Force"): hurt(a, 0.1)
+    if contact and d.item == "rockyhelmet" and a.s.abil != "Magic Guard": hurt(a, 1 / 6)
+    if m.get("drain"): a.hp = min(1, a.hp + dealt * d.s.st["hp"] * m["drain"][0] / m["drain"][1] / a.s.st["hp"])
+    if m.get("recoil") and a.s.abil not in ("Rock Head", "Magic Guard"): hurt(a, dealt * d.s.st["hp"] * m["recoil"][0] / m["recoil"][1] / a.s.st["hp"])
+    if contact and d.s.abil in ("Rough Skin", "Iron Barbs") and a.s.abil != "Magic Guard": hurt(a, 0.125)
+    if m.get("self", {}).get("boosts"): boost(a, m["self"]["boosts"])
+    if m.get("selfBoost", {}).get("boosts"): boost(a, m["selfBoost"]["boosts"])
+    sec = m.get("secondary") or {}
+    if sec.get("chance") == 100:
+        if sec.get("self", {}).get("boosts"): boost(a, sec["self"]["boosts"])
+        if d.hp > 0:
+            if sec.get("boosts"): boost(d, sec["boosts"])
+            if sec.get("status"): inflict(a, d, sec["status"])
+            if sec.get("volatileStatus") == "flinch" and not acted and d.s.abil != "Inner Focus": d.flinch = True
+    if mid in ("explosion", "selfdestruct"): a.hp = 0
+    if m.get("mindBlownRecoil") and a.s.abil != "Magic Guard": hurt(a, 0.5)
+    if m.get("flags", {}).get("recharge"): a.recharge = True
+
+def fight(sa, pa, sb, pb, trace=None):
+    a, b = Side(sa, pa), Side(sb, pb); field = set()
+    for x in (a, b):
+        w = {"Drought": "sun", "Drizzle": "rain", "Grassy Surge": "grassy", "Psychic Surge": "psychic"}.get(x.s.abil)
+        if w: field.add(w)
+    for x, y in ((a, b), (b, a)):
+        if x.s.abil == "Intimidate" and y.s.abil not in ("Inner Focus", "Oblivious", "Own Tempo", "Scrappy", "Clear Body"): boost(y, {"atk": -1})
+    for turn in range(TURNS):
+        ma, mb = choose(a, b, field), choose(b, a, field)
+        pra = priority(a, b, ma, field) if ma else 0; prb = priority(b, a, mb, field) if mb else 0
+        order = [(a, b, ma, mb, pra), (b, a, mb, ma, prb)]
+        if (prb, speed(b)) >= (pra, speed(a)): order.reverse()
+        first = True
+        for x, y, mx, my, pr in order:
+            if x.hp <= 0 or y.hp <= 0: break
+            acted = not first; first = False
+            if x.recharge: x.recharge = False; continue
+            if x.flinch: x.flinch = False; continue
+            if x.status == "slp":
+                if x.sleep > 0: x.sleep -= 1; continue
+                x.status = None
+            if mx is None or pr == -99: continue
+            act(x, y, mx, my, acted, field)
+            if trace is not None: trace.append(f"t{turn + 1} {x.s.name} {mx}: self {x.hp:.0%}, foe {y.hp:.0%}")
+        for x, y in ((a, b), (b, a)):
+            if x.hp > 0 and y.hp > 0:
+                mg = x.s.abil == "Magic Guard"
+                if x.item == "leftovers" or ("grassy" in field and grounded(x)): x.hp = min(1, x.hp + 1 / 16)
+                if x.status == "brn" and not mg: hurt(x, 1 / 16)
+                if x.status in ("psn", "tox") and x.s.abil == "Poison Heal": x.hp = min(1, x.hp + 1 / 8)
+                elif x.status == "psn" and not mg: hurt(x, 1 / 8)
+                elif x.status == "tox" and not mg: x.tox += 1; hurt(x, x.tox / 16)
+                orb(x)
+                if x.seeded and not mg: hurt(x, 1 / 8); y.hp = min(1, y.hp + x.s.st["hp"] / 8 / y.s.st["hp"])
+                if x.s.abil == "Speed Boost": boost(x, {"spe": 1})
+        for x in (a, b):
+            x.turn += 1; x.flinch = False; x.protecting = False
+            if x.taunt: x.taunt -= 1
+            unencore(x)
+            if x.drowsy:
+                x.drowsy -= 1
+                if not x.drowsy: inflict(b if x is a else a, x, "slp")
+            if x.wish:
+                x.wish -= 1
+                if not x.wish: x.hp = min(1, x.hp + 0.5)
+        if a.hp <= 0 and b.hp <= 0: return 0
+        if b.hp <= 0: return 1
+        if a.hp <= 0: return -1
+    return 0
+
+def wins(a, b):
+    order = list(b.plans)
+    for pa in a.plans:
+        for i, pb in enumerate(order):
+            if fight(a, pa, b, pb) != 1:
+                order.insert(0, order.pop(i)); break
+        else: return True
+    return False
+
+def verdict(a, b): return 1 if wins(a, b) else -1 if wins(b, a) else 0
+
+OWNED = {"Garchomp-Z°": ["flamethrower", "earthpower", "dracometeor", "powergem"],
+       "Volcarona°": ["quiverdance", "fierydance", "gigadrain", "morningsun"],
+       "Gholdengo°": ["nastyplot", "shadowball", "makeitrain", "recover"],
+       "Kingambit°": ["swordsdance", "kowtowcleave", "suckerpunch", "ironhead"]}
+
+def load():
+    d = json.load(gzip.open(loops.PATH, "rt"))["data"]
+    order = [n for n in sorted(d, key=lambda m: -d[m]["usage"]) if mu.sid_of(n) in mu.P]
+    def ladder(name):
+        x = d[name]; sid = mu.sid_of(name)
+        sp = max(x["Spreads"].items(), key=lambda kv: kv[1])[0]
+        ab = max(x["Abilities"].items(), key=lambda kv: kv[1])[0]
+        abil = next((v for v in mu.P[sid]["abilities"].values() if mu.sid_of(v) == ab), list(mu.P[sid]["abilities"].values())[0])
+        mv = [m for m, v in sorted(x["Moves"].items(), key=lambda kv: -kv[1]) if m in mu.M][:4]
+        it = max(x["Items"].items(), key=lambda kv: kv[1])[0] if x["Items"] else ""
+        z = Set(name, mu.P[sid]["types"], abil, mu.stats(sid, sp), mv, it); z.spread = sp; return z
+    def own(name, m, moves=None):
+        sid, ab, sp, mv, sc = m
+        base = name.rstrip("°*"); x = d.get({"Garchomp-Z": "Garchomp-Mega-Z", "Metagross-M": "Metagross-Mega", "Raichu-Y": "Raichu-Mega-Y"}.get(base, base))
+        it = max(x["Items"].items(), key=lambda kv: kv[1])[0] if x and x["Items"] else ""
+        if base == "Meowscarada": it = "choicescarf"
+        elif it.startswith("choice") and any(mu.M[m]["category"] == "Status" for m in (moves or mv)): it = "leftovers"
+        z = Set(name, mu.P[sid]["types"], ab, mu.stats(sid, sp), moves or mv, it); z.spread = sp; return z
+    T200 = [ladder(n) for n in order[:200]]; T30 = T200[:30]
+    pool = {s.name: s for s in T200}
+    for k, m in {**{k + "°": v for k, v in {**tiers.ts.BOX, **tiers.ts.MEGAS, **loops.EXTRA}.items()}, **{k + "*": v for k, v in tiers.NEW.items()}}.items():
+        pool[k] = own(k, m, OWNED.get(k))
+    return d, T30, pool
+
+def test():
+    st = {"hp": 160, "atk": 120, "def": 100, "spa": 120, "spd": 100, "spe": 100}
+    fast = Set("fast", ["Normal"], "", {**st, "spe": 150}, ["bodyslam"]); slow = Set("slow", ["Normal"], "", {**st, "spe": 50}, ["bodyslam"])
+    assert wins(fast, slow) and not wins(slow, fast), "speed"
+    sp = Set("sucker", ["Dark"], "", {**st, "spe": 50, "atk": 400}, ["suckerpunch"])
+    assert fight(sp, sp.plans[0], fast, fast.plans[0]) == 1, "priority lands first"
+    rec = Set("wall", ["Normal"], "", {**st, "def": 400, "spd": 400}, ["toxic", "recover", "bodyslam"])
+    assert wins(rec, slow), "stall beats a weaker attacker"
+    imm = Set("steel", ["Steel"], "", st, ["flashcannon"])
+    t = Side(rec, rec.plans[0]); u = Side(imm, imm.plans[0]); assert not inflict(t, u, "tox"), "steel immune to toxic"
+    setup = Set("dd", ["Normal"], "", st, ["swordsdance", "bodyslam"]); x = Side(setup, setup.plans[0]); y = Side(slow, slow.plans[0])
+    before = damage(x, y, "bodyslam", set()); boost(x, {"atk": 2}); assert damage(x, y, "bodyslam", set()) > 1.7 * before, "setup"
+    hjk = Set("hjk", ["Fighting"], "", st, ["highjumpkick"]); lens = Set("lens", ["Fighting"], "", st, ["highjumpkick"], "widelens")
+    t, u = Side(hjk, hjk.plans[0]), Side(slow, slow.plans[0])
+    assert abs(hit_chance(t, u, "highjumpkick") - 0.9) < 1e-9 and abs(hit_chance(Side(lens, lens.plans[0]), u, "highjumpkick") - 0.99) < 1e-9, "accuracy"
+    t.force_hit = False; act(t, u, "highjumpkick", None, False, set()); assert t.hp == 0.5 and u.hp == 1.0, "miss: crash, no damage"
+    t, u = Side(hjk, hjk.plans[0]), Side(rec, rec.plans[0]); full = damage(t, u, "highjumpkick", set()); act(t, u, "highjumpkick", None, False, set())
+    assert abs((1 - u.hp) - 0.9 * full) < 1e-9 and abs(t.hp - 0.95) < 1e-9, "planning: expected damage and crash"
+    dd = Set("darts", ["Dragon"], "", st, ["dragondarts", "dragonclaw"]); t = Side(dd, dd.plans[0])
+    one = damage(t, u, "dragondarts", set()) / 2; assert abs(one * 2 - damage(t, u, "dragondarts", set())) < 1e-12 and hits(t, u, "bulletseed")[0] == 3.1, "multi-hit"
+    big = Set("big", ["Dragon"], "", {**st, "atk": 999}, ["dragondarts"]); sash = Set("sash", ["Normal"], "", st, ["bodyslam"], "focussash")
+    t, u = Side(big, big.plans[0]), Side(sash, sash.plans[0]); act(t, u, "dragondarts", None, False, set()); assert u.hp <= 0, "multi-hit breaks Sash"
+    enc = Set("enc", ["Normal"], "", st, ["encore", "bodyslam"]); t, u = Side(enc, enc.plans[0]), Side(setup, setup.plans[0])
+    u.last = "swordsdance"; act(t, u, "encore", None, False, set()); assert u.lock == "swordsdance" and u.encore == 3, "encore"
+    for _ in range(3): unencore(u)
+    assert u.lock is None, "encore ends"
+    mem = Set("mem", ["Normal"], "", st, ["memento"]); t, u = Side(mem, mem.plans[0]), Side(slow, slow.plans[0])
+    act(t, u, "memento", None, False, set()); assert t.hp == 0 and u.b["atk"] == -2 and u.b["spa"] == -2, "memento"
+    import random as _r; sim.ROLL = _r.Random(3); misses = 0
+    for _ in range(2000):
+        t, u = Side(hjk, hjk.plans[0]), Side(slow, slow.plans[0]); act(t, u, "highjumpkick", None, False, set()); misses += u.hp == 1.0
+    sim.ROLL = None; assert 0.07 < misses / 2000 < 0.13, f"rolled misses {misses / 2000:.3f}"
+    ss = Set("ss", ["Dragon"], "", st, ["scaleshot"]); t, u = Side(ss, ss.plans[0]), Side(rec, rec.plans[0]); act(t, u, "scaleshot", None, False, set())
+    assert t.b["spe"] == 1 and t.b["def"] == -1, "scale shot boosts"
+    dc = Set("dc", ["Dragon"], "", st, ["scaleshot", "dragonclaw"]); t, u = Side(dc, dc.plans[0]), Side(slow, slow.plans[0])
+    r = damage(t, u, "scaleshot", set()) / damage(t, u, "dragonclaw", set()); assert 0.95 < r < 1.15, f"Scale Shot 25 x 3.1 vs Dragon Claw 80: {r:.2f}"
+    ta = Set("ta", ["Ice"], "No Guard", st, ["tripleaxel", "icebeam"]); t = Side(ta, ta.plans[0])
+    r = damage(t, u, "tripleaxel", set()) / damage(t, u, "icebeam", set()) ; assert 1.3 < r < 1.6, f"Triple Axel 20+40+60 vs Ice Beam 90 (phys/spec same stats): {r:.2f}"
+    print("ok: speed, priority, toxic+recover stall, immunity, setup, accuracy + Wide Lens + crash, multi-hit + Sash, Encore, Memento, rolls, Scale Shot")
+
+sim = part(L=loops, STATUS=sim_STATUS, mu=mu, tiers=tiers)
+
+SETUP = {"Dragon Dance","Nasty Plot","Swords Dance","Calm Mind","Shell Smash","Quiver Dance","Bulk Up","Belly Drum","Iron Defense","Cotton Guard","Victory Dance","Tidy Up","Shift Gear","Coil","Agility","Rock Polish","Curse","Cosmic Power","Tail Glow","Growth","Work Up","Acid Armor"}
+HAZ = {"Stealth Rock","Spikes","Toxic Spikes","Sticky Web","Ceaseless Edge","Stone Axe"}
+games_STATUS = {"Will-O-Wisp","Thunder Wave","Toxic","Yawn","Spore","Sleep Powder","Glare","Nuzzle","Hypnosis","Zap Cannon"}
+PHAZE = {"Roar","Whirlwind","Dragon Tail","Circle Throw","Haze","Clear Smog","Encore","Taunt"}
+PRIO = {"Sucker Punch","Extreme Speed","Aqua Jet","Bullet Punch","Mach Punch","Ice Shard","Shadow Sneak","Vacuum Wave","Jet Punch","Grassy Glide","First Impression","Accelerock","Quick Attack","Fake Out","Water Shuriken"}
+def base(species):
+    return species.split(",")[0].strip()
+def family(species):
+    s = base(species)
+    return s.split("-Mega")[0]
+def parse(path):
+    d = json.load((gzip.open if path.endswith(".gz") else open)(path, "rt")); log = d.get("log") or ""
+    names, preview, brought, mega, feats, winner = {}, defaultdict(list), defaultdict(set), {}, defaultdict(set), None
+    nick = {}
+    for ln in log.split("\n"):
+        p = ln.split("|")
+        if len(p) < 2: continue
+        t = p[1]
+        if t == "player" and len(p) > 3 and p[3]: names[p[2]] = p[3]
+        elif t == "poke": preview[p[2]].append(base(p[3]))
+        elif t in ("switch", "drag"):
+            side = p[2][:2]; sp = family(p[3]); nick[p[2].split(":")[0] + ":" + p[2].split(":")[1].strip()] = sp; brought[side].add(sp)
+        elif t == "detailschange" and "-Mega" in p[3]:
+            mega[p[2][:2]] = base(p[3])
+        elif t == "move":
+            side = p[2][:2]; mv = p[3]
+            for name, S in (("setup", SETUP), ("hazards", HAZ), ("status", games_STATUS), ("phaze/encore/taunt", PHAZE), ("priority", PRIO)):
+                if mv in S: feats[side].add(name)
+        elif t == "-enditem" and "Focus Sash" in ln: feats[p[2][:2]].add("sash broke")
+        elif t == "-weather" and p[2] not in ("none",) and "[upkeep]" not in ln: feats["field"].add("weather:" + p[2])
+        elif t == "-fieldstart" and "Terrain" in ln: feats["field"].add("terrain")
+        elif t == "win": winner = p[2]
+    if not winner or "p1" not in names or "p2" not in names: return None
+    w = "p1" if names["p1"] == winner else "p2" if names["p2"] == winner else None
+    if not w: return None
+    return {"rating": d.get("rating") or 0, "preview": preview, "brought": brought, "mega": mega, "feats": feats, "w": w}
+
+games = part(STATUS=games_STATUS)
+
+def game(p):
+    r = games.parse(p)
+    if not r: return None
+    log = json.load(gzip.open(p, "rt"))["log"].split("\n")
+    lead, active, mega, left_early, first_ko = {}, {}, {}, {}, None
+    for ln in log:
+        x = ln.split("|")
+        if len(x) < 3: continue
+        t = x[1]
+        if t in ("switch", "drag") and len(x) > 3:
+            s = x[2][:2]; sp = games.family(x[3])
+            if s not in lead: lead[s] = sp
+            elif active.get(s) == lead[s] and s not in left_early: left_early[s] = True
+            active[s] = sp
+        elif t == "detailschange" and len(x) > 3 and "Mega" in x[3]:
+            mega[x[2][:2]] = x[3].split(",")[0]
+        elif t == "faint" and first_ko is None:
+            s = x[2][:2]; first_ko = "p2" if s == "p1" else "p1"
+            if active.get(s) == lead.get(s): left_early.setdefault(s, False)
+    if len(lead) < 2: return None
+    back = {s: set(r["brought"][s]) - {lead[s]} for s in ("p1", "p2")}
+    return dict(lead=lead, back=back, mega=mega, first_ko=first_ko, left=left_early, w=r["w"])
+
+leads = part(g=games)
+
+d, T30, meta_pool = sim.load()
+_ip = os.path.join(ROOT, "data/replays/index.json")
+idx = {x["id"]: x for x in json.load(open(_ip))} if os.path.exists(_ip) else {}
+cnt, won, sides, times = collections.Counter(), collections.Counter(), 0, []
+for p in glob.glob(os.path.join(ROOT, "data/replays/logs/*.json.gz")):
+    r, x = games.parse(p), leads.game(p)
+    if not r or not x: continue
+    t = idx.get(os.path.basename(p).replace(".json.gz", ""), {}).get("uploadtime")
+    if t: times.append(t)
+    for s in ("p1", "p2"):
+        sides += 1; mega = x["mega"].get(s)
+        for sp in r["brought"][s]:
+            form = mega if mega and sp.startswith(mega.split("-Mega")[0]) else sp
+            cnt[form] += 1; won[form] += x["w"] == s
+meta_top = [f for f, _ in cnt.most_common() if f in meta_pool][:30]
+
+meta_w = {f: cnt[f] / sides for f in meta_top}; meta_tot = sum(meta_w.values())
+
+st = meta_pool["Starmie-Mega"]
+meta_pool["Starmie-M°"] = sim.Set("Starmie-M°", st.types, st.abil, sim.mu.stats("starmiemega", "Adamant:32/32/0/0/2/0"), st.moves, st.item)
+
+meta = part(HERE=ROOT, g=games, ls=leads, pool=meta_pool, sim=sim, top=meta_top, tot=meta_tot, w=meta_w)
+
+def build(name, item, spread, abil, moves):
+    sid = mu.sid_of(name); ab = next((v for v in mu.P[sid]["abilities"].values() if mu.sid_of(v) == abil), list(mu.P[sid]["abilities"].values())[0])
+    z = sim.Set(name, mu.P[sid]["types"], ab, mu.stats(sid, spread), list(moves), item); z.spread = spread; return z
+
+builds = part(L=loops, M=meta, mu=mu, sim=sim)
+
+chosen_pool, chosen_top, chosen_w, chosen_tot = meta.pool, meta.top, meta.w, meta.tot
+
+CHOSEN = {
+ "Metagross-Mega": ("metagrossite", "Adamant:16/25/0/0/0/25", "toughclaws", "bulletpunch earthquake icepunch thunderpunch"),
+ "Starmie-Mega": ("starminite", "Adamant:32/32/0/0/2/0", "hugepower", "liquidation aquajet icespinner psychocut"),
+ "Staraptor-Mega": ("staraptite", "Jolly:32/2/0/0/0/32", "contrary", "closecombat bravebird blazekick roost"),
+ "Garchomp-Mega-Z": ("garchompitez", "Timid:2/0/0/32/0/32", "levitate", "flamethrower dracometeor earthpower powergem"),
+ "Corviknight": ("leftovers", "Impish:32/0/27/0/0/7", "pressure", "roost irondefense bodypress ironhead"),
+ "Volcarona": ("sitrusberry", "Bold:32/0/26/0/1/7", "flamebody", "quiverdance morningsun flamethrower willowisp"),
+ "Archaludon": ("sitrusberry", "Modest:2/0/0/32/0/32", "sturdy", "dracometeor flashcannon aurasphere thunderbolt"),
+ "Meowscarada": ("focussash", "Adamant:2/32/0/0/0/32", "protean", "knockoff flowertrick tripleaxel uturn"),
+ "Armarouge": ("focussash", "Modest:1/0/1/32/0/32", "weakarmor", "armorcannon expandingforce calmmind aurasphere"),
+ "Excadrill": ("airballoon", "Jolly:2/32/0/0/0/32", "moldbreaker", "earthquake ironhead swordsdance rockslide"),
+ "Salamence": ("lifeorb", "Modest:31/0/3/32/0/0", "intimidate", "fireblast dracometeor hurricane roost"),
+ "Gholdengo": ("airballoon", "Modest:29/0/12/21/1/3", "goodasgold", "shadowball makeitrain nastyplot thunderbolt"),
+ "Azumarill": ("sitrusberry", "Adamant:32/32/2/0/0/0", "hugepower", "playrough aquajet bellydrum liquidation"),
+ "Kingambit": ("blackglasses", "Adamant:32/32/2/0/0/0", "supremeoverlord", "suckerpunch kowtowcleave ironhead swordsdance"),
+}
+
+sets = {}
+def chosen_S(n, item):
+    if (n, item) not in sets:
+        i, sp, ab, mv = CHOSEN[n]; s = builds.build(n, item, sp, ab, mv.split())
+        sets[n, item] = (s, {b for b in chosen_top if b != n and sim.verdict(s, chosen_pool[b]) == 1})
+    return sets[n, item]
+
+sixes_built = part(B=builds, M=meta, S=chosen_S, pool=chosen_pool, sim=sim, top=chosen_top, tot=chosen_tot, w=chosen_w)
+
+PIVOT = {"uturn", "flipturn", "voltswitch"}
+MEGAHOLD = lambda n: "-Mega" in n
+bt_pool = dict(meta.pool)
+for n in sixes_built.CHOSEN:
+    bt_pool[n + "*me"] = sixes_built.S(n, sixes_built.CHOSEN[n][0])[0]
+
+_V = {}
+def V(a, b):
+    if (a, b) not in _V:
+        _V[a, b] = sim.verdict(bt_pool[a], bt_pool[b]); _V[b, a] = -_V[a, b]
+    return _V[a, b]
+
+class Stages(dict):
+    __slots__ = ()
+    def __missing__(s, k): return 0
+
+def maxpp(m):
+    d = mu.M.get(m, {}); return d.get("pp", 10) if d.get("noPPBoosts") else d.get("pp", 10) * 8 // 5
+FOE_TARGET = {"normal", "any", "adjacentFoe", "allAdjacentFoes", "randomNormal", "allAdjacent"}
+class Mon(sim.Side):
+    def __init__(x, key):
+        super().__init__(bt_pool[key], ((), False, False)); x.key = key; x.slept_turns = 0; x.rb_used = False; x.b = Stages()
+        x.pp = {m: maxpp(m) for m in x.s.moves}
+
+class Team:
+    def __init__(t, keys):
+        t.mons = [Mon(k) for k in keys]; t.act = 0; t.rocks = False; t.tspikes = 0; t.screens = {"reflect": 0, "lightscreen": 0, "auroraveil": 0}
+        t.tw = 0; t.hwish = False
+        for m in t.mons: m.team = t
+    @property
+    def on(t): return t.mons[t.act]
+    def alive(t): return [i for i, m in enumerate(t.mons) if m.hp > 0]
+    def clone(t):
+        n = Team.__new__(Team); n.act, n.rocks, n.tspikes = t.act, t.rocks, t.tspikes; n.screens = dict(t.screens); n.mons = []
+        n.tw, n.hwish = t.tw, t.hwish
+        for m in t.mons:
+            c = Mon.__new__(Mon); c.__dict__ = d = m.__dict__.copy(); d["b"] = Stages(m.b); d["pp"] = m.pp.copy(); d["team"] = n; n.mons.append(c)
+        return n
+
+def enter(me, foe, field, i):
+    old = me.on
+    if old is not me.mons[i]:
+        if old.hp > 0:
+            if old.s.abil == "Regenerator": old.hp = min(1, old.hp + 1 / 3)
+            if old.s.abil == "Natural Cure": old.status = None
+        old.b.clear(); old.lock = None; old.encore = 0; old.drowsy = 0; old.seeded = False; old.taunt = 0; old.tox = 0; old.wish = 0
+        old.prot_last = False; old.protecting = False; old.last = None
+        old.sub = 0.0
+        if getattr(old, "orig_s", None) is not None: old.s = old.orig_s; old.orig_s = None
+        old.lib = False
+        old.focus = False
+        if old.s.abil == "Stance Change": old.s = old.shield
+    me.act = i; x = me.on; x.turn = 0; x.flinch = False; x.recharge = False
+    if me.rocks and x.s.abil != "Magic Guard": x.hp -= mu.eff("Rock", x.s.types) / 8
+    if me.tspikes and sim.grounded(x) and x.item != "airballoon":
+        if "Poison" in x.s.types: me.tspikes = 0
+        elif "Steel" not in x.s.types and x.status is None and x.s.abil not in ("Immunity", "Magic Guard"):
+            x.status = "tox" if me.tspikes >= 2 else "psn"; x.tox = 0
+            if x.item == "lumberry": x.status = None; x.item = ""
+    if me.hwish and x.hp > 0:
+        x.hp = 1.0; x.status = None; x.sleep = 0; x.tox = 0; me.hwish = False
+    if x.hp <= 0: return
+    w = {"Drought": "sun", "Drizzle": "rain", "Sand Stream": "sand", "Snow Warning": "snow", "Grassy Surge": "grassy", "Psychic Surge": "psychic"}.get(x.s.abil)
+    if w:
+        field -= {"sun", "rain", "sand", "snow"} if w in ("sun", "rain", "sand", "snow") else {"grassy", "psychic"}; field.add(w)
+    y = foe.on
+    if x.s.abil == "Intimidate" and y.hp > 0 and y.s.abil not in ("Inner Focus", "Oblivious", "Own Tempo", "Scrappy", "Clear Body"):
+        sim.boost(y, {"atk": -1})
+
+def actions(me, foe, field):
+    x = me.on; out = []
+    if x.hp > 0:
+        if x.lock: out = [("m", x.lock if x.pp.get(x.lock, 1) > 0 else "struggle")]
+        else:
+            for m in x.s.moves:
+                if x.pp.get(m, 1) <= 0: continue
+                if m in sim.FIRST and x.turn > 0: continue
+                if not sim.can_spend(x, m): continue
+                if x.taunt and mu.M[m]["category"] == "Status": continue
+                if m == "stealthrock" and foe.rocks: continue
+                if m == "toxicspikes" and foe.tspikes >= 2: continue
+                if m in me.screens and me.screens[m]: continue
+                if m == "tailwind" and me.tw: continue
+                if m == "auroraveil" and "snow" not in field: continue
+                if m == "focusenergy" and getattr(x, "focus", False): continue
+                if m == "healingwish" and len(me.alive()) < 2: continue
+                if m == "memento" and len(me.alive()) < 2: continue
+                if m == "encore" and (not foe.on.last or foe.on.encore or foe.on.last == "encore"): continue
+                if m == "revivalblessing" and (x.rb_used or not [k for k in me.mons if k.hp <= 0]): continue
+                if m == "revivalblessing" and foe.on.hp > 0 and any(sim.damage(x, foe.on, a_, field) * 0.85 >= foe.on.hp for a_ in x.s.atk): continue
+                out.append(("m", m))
+    if not (x.hp > 0 and getattr(x, "rage", 0)):
+        out += [("s", i) for i in me.alive() if i != me.act]
+    if x.hp > 0 and not [o for o in out if o[0] == "m"] and not x.lock and all(x.pp.get(m, 1) <= 0 for m in x.s.moves):
+        out.append(("m", "struggle"))
+    return out or [("m", None)]
+
+def best_in(me, foe):
+    c = [i for i in me.alive() if i != me.act] or me.alive()
+    y = foe.on.key
+    if me.hwish: return max(c, key=lambda i: (V(me.mons[i].key, y), 1 - me.mons[i].hp))
+    return max(c, key=lambda i: (V(me.mons[i].key, y), me.mons[i].hp))
+
+def mega_now(me, act_):
+    x = me.on; mt = getattr(x.s, "mega_to", None)
+    if mt is None or x.hp <= 0 or act_[0] != "m": return
+    if getattr(x, "bond", False) or len(me.alive()) == 1 or getattr(x.s, "mega_when", "") == "now": x.s = mt
+
+def turn(a, b, field, aa, ab, tie=None):
+    if tie is None: tie = random.random() < 0.5
+    for me, act_ in ((a, aa), (b, ab)): mega_now(me, act_)
+    sw = [(me, foe, act_) for me, foe, act_ in ((a, b, aa), (b, a, ab)) if act_[0] == "s"]
+    if len(sw) == 2 and not tie: sw.reverse()
+    for me, foe, act_ in sw: enter(me, foe, field, act_[1])
+    sides = []
+    for me, foe, mine, theirs in ((a, b, aa, ab), (b, a, ab, aa)):
+        if mine[0] == "m" and mine[1]:
+            pr = sim.priority(me.on, foe.on, mine[1], field)
+            sides.append((pr, sim.speed(me.on), (me is a) == tie, me, foe, mine[1], theirs[1] if theirs[0] == "m" else None))
+    sides.sort(key=lambda r: r[:3], reverse=True)
+    moved = set(); strug = []
+    for pr, _, _, me, foe, mv, dmv in sides:
+        x, y = me.on, foe.on
+        acted = id(foe) in moved
+        moved.add(id(me))
+        if x.hp <= 0 or (y.hp <= 0 and mu.M[mv]["category"] != "Status"): continue
+        if x.recharge: x.recharge = False; continue
+        if x.flinch: x.flinch = False; continue
+        if x.status == "slp":
+            if x.sleep > 0: x.sleep -= 1; continue
+            x.status = None
+        if pr == -99: continue
+        x.last = mv
+        if mv in x.pp: x.pp[mv] -= 2 if (y.s.abil == "Pressure" and y.hp > 0 and mu.M[mv].get("target") in FOE_TARGET) else 1
+        if mv == "struggle": strug.append(x)
+        if mv == "stealthrock": foe.rocks = True; continue
+        if mv == "toxicspikes": foe.tspikes = min(2, foe.tspikes + 1); continue
+        if mv in ("reflect", "lightscreen"): me.screens[mv] = 8 if x.item == "lightclay" else 5; continue
+        if mv == "auroraveil":
+            if "snow" in field: me.screens[mv] = 8 if x.item == "lightclay" else 5
+            continue
+        if mv in ("snowscape", "chillyreception"):
+            field -= {"sun", "rain", "sand"}; field.add("snow")
+            if mv == "snowscape": continue
+        if mv == "tailwind": me.tw = 4; continue
+        if mv == "healingwish":
+            if len(me.alive()) > 1: x.hp = 0; me.hwish = True
+            continue
+        if mv == "partingshot":
+            if not (x.s.abil == "Prankster" and "Dark" in y.s.types):
+                if y.s.abil not in ("Clear Body", "White Smoke", "Full Metal Body", "Good as Gold"): sim.boost(y, {"atk": -1, "spa": -1})
+                if x.hp > 0 and len(me.alive()) > 1: enter(me, foe, field, best_in(me, foe))
+            continue
+        if mv == "revivalblessing":
+            x.rb_used = True; dead = [k for k in me.mons if k.hp <= 0]
+            if dead:
+                r = max(dead, key=lambda k: V(k.key, y.key)); r.hp = 0.5; r.status = None; r.sleep = 0; r.tox = 0
+            continue
+        if mv == "defog": a.rocks = b.rocks = False; a.tspikes = b.tspikes = 0; continue
+        fallen = sum(m.hp <= 0 for m in me.mons)
+        before = y.hp
+        if x.s.abil == "Supreme Overlord" and fallen:
+            x.b["atk"] += 0
+        vl = foe.screens.get("auroraveil", 0) > 0
+        y.reflect, y.lscreen = foe.screens["reflect"] > 0 or vl, foe.screens["lightscreen"] > 0 or vl
+        sim.act(x, y, mv, dmv, acted or dmv is None and mv == "suckerpunch", field)
+        if before > 0 and y.hp <= 0 and x.hp > 0:
+            if x.s.abil == "Battle Bond" and not getattr(x, "bond", False) and len(foe.alive()) > 0: sim.boost(x, {"atk": 1, "spa": 1, "spe": 1}); x.bond = True
+            elif x.s.abil in ("Moxie", "Chilling Neigh"): sim.boost(x, {"atk": 1})
+            elif x.s.abil == "Grim Neigh": sim.boost(x, {"spa": 1})
+        if y.hp < before and fallen and (x.s.abil == "Supreme Overlord" or mv == "lastrespects"):
+            extra = (before - y.hp) * (0.1 * fallen if x.s.abil == "Supreme Overlord" else fallen * 50 / 75)
+            y.hp -= extra
+        if mv in ("rapidspin", "mortalspin") and y.hp < before: me.rocks = False; me.tspikes = 0
+        if mv == "mortalspin" and y.hp < before and y.hp > 0: sim.inflict(x, y, "psn")
+        if y.s.abil == "Toxic Debris" and y.hp < before and mu.M[mv]["category"] == "Physical": me.tspikes = min(2, me.tspikes + 1)
+        if mv in PIVOT and y.hp < before and x.hp > 0 and len(me.alive()) > 1:
+            enter(me, foe, field, best_in(me, foe))
+    for x in strug:
+        if x.hp > 0: x.hp -= 0.25
+    pairs = ((a.on, b.on), (b.on, a.on))
+    for x, y in pairs if tie else pairs[::-1]:
+        if x.hp > 0:
+            mg = x.s.abil == "Magic Guard"
+            if x.item == "leftovers" or ("grassy" in field and sim.grounded(x)): x.hp = min(1, x.hp + 1 / 16)
+            if "sand" in field and not mg and not {"Rock", "Ground", "Steel"} & set(x.s.types) \
+               and x.s.abil not in ("Overcoat", "Sand Veil", "Sand Rush", "Sand Force") and x.item != "safetygoggles": x.hp -= 1 / 16
+            if x.status == "brn" and not mg: x.hp -= 1 / 16
+            if x.status in ("psn", "tox") and x.s.abil == "Poison Heal": x.hp = min(1, x.hp + 1 / 8)
+            elif x.status == "psn" and not mg: x.hp -= 1 / 8
+            elif x.status == "tox" and not mg: x.tox += 1; x.hp -= x.tox / 16
+            sim.orb(x)
+            if x.seeded and not mg and y.hp > 0: x.hp -= 1 / 8; y.hp = min(1, y.hp + x.s.st["hp"] / 8 / y.s.st["hp"])
+            if x.s.abil == "Speed Boost": sim.boost(x, {"spe": 1})
+            if x.drowsy:
+                x.drowsy -= 1
+                if not x.drowsy: sim.inflict(y, x, "slp")
+            if x.wish:
+                x.wish -= 1
+                if not x.wish: x.hp = min(1, x.hp + 0.5)
+        x.turn += 1; x.flinch = False; x.protecting = False
+        if x.taunt: x.taunt -= 1
+        sim.unencore(x)
+    for t_ in (a, b):
+        for k in t_.screens: t_.screens[k] = max(0, t_.screens[k] - 1)
+        t_.tw = max(0, t_.tw - 1)
+    for _ in range(3):
+        picks = [(me, foe, best_in(me, foe)) for me, foe in ((a, b), (b, a)) if me.on.hp <= 0 and me.alive()]
+        if not picks: break
+        for me, foe, i in picks if tie else picks[::-1]: enter(me, foe, field, i)
+
+WEIGHT = {"edge": 0.15, "cover": 0.25, "switch": 0.4}
+
+TEMPO = {"on": True, "k": 0.12, "model": "surface"}
+
+SIX = {"faster": (0.4833, 0.4997, 0.1416),
+       "discrepancy": (0.2618, 0.7005, 0.2618),
+       "stay_tempo": (-0.0049, 0.3617, -0.2741),
+       "switch_gain": (-0.0876, 0.5156, 0.3423),
+       "hp_total_diff": (0.0, 0.6164, 0.1772),
+       "bench_alive": (1.3961, 0.7033, 0.4842)}
+B0 = -2.1636
+
+def _usable(att, entry=False):
+    return [m for m in att.s.atk if not (m in sim.FIRST and att.turn > 0) and not (entry and m == "suckerpunch")]
+def _best(att, dfn, field):
+    return max((sim.damage(att, dfn, m, field) for m in _usable(att)), default=0.0)
+def _eff4(att, dfn, field):
+    for m in att.s.atk:
+        info = mu.move_info(m)
+        if not info: continue
+        t = info[0]
+        if m == "weatherball" and ("sun" in field or att.s.abil == "Mega Sol"): t = "Fire"
+        elif m == "weatherball" and "rain" in field: t = "Water"
+        if mu.eff(t, dfn.s.types, dfn.s.abil) >= 4: return True
+    return False
+def threatened(me, foe, field):
+    x, y = me.on, foe.on
+    if x.hp <= 0 or y.hp <= 0: return False
+    if _eff4(y, x, field): return True
+    if _best(y, x, field) >= x.hp: return not (_best(x, y, field) >= y.hp and sim.speed(x) > sim.speed(y))
+    return False
+def tempo(me, i, foe, field, entry=True):
+    m, y = me.mons[i], foe.on
+    if y.hp <= 0 or m.hp <= 0: return 0.0 if not entry else -1.0
+    hit = 0.0
+    if entry:
+        mv = max(_usable(y, True), key=lambda k: sim.damage(y, me.on, k, field), default=None)
+        hit = sim.damage(y, m, mv, field) if mv else 0.0
+    dy = _best(y, m, field); left = m.hp - hit
+    if left <= 0: return -1.0
+    dm = _best(m, y, field)
+    nm = min(9, -(-y.hp // dm) if dm > 0 else 9); ny = min(9, -(-left // dy) if dy > 0 else 9)
+    fast = 0.5 if sim.speed(m) > sim.speed(y) else -0.5
+    return max(-1.0, min(1.0, (ny - nm + fast) / (ny + nm)))
+def switch_logit(me, i, foe, field):
+    x, y = me.on, foe.on
+    aimed = max(_usable(y, True), key=lambda k: sim.damage(y, x, k, field), default=None)
+    stay = tempo(me, me.act, foe, field, entry=False)
+    f = {"faster": float(sim.speed(x) > sim.speed(y)),
+         "discrepancy": (sim.damage(y, x, aimed, field) - sim.damage(y, me.mons[i], aimed, field)) if aimed and x.hp > 0 else 0.0,
+         "stay_tempo": stay, "switch_gain": tempo(me, i, foe, field) - stay,
+         "hp_total_diff": sum(me.mons[k].hp for k in me.alive()) - sum(foe.mons[k].hp for k in foe.alive()),
+         "bench_alive": float(len(me.alive()) - (1 if x.hp > 0 else 0))}
+    return B0 + sum(w * (f[n] - m) / sd for n, (m, sd, w) in SIX.items())
+
+SURF = json.load(open(os.path.join(ROOT, "data/switch_surface.json")))
+def surface(me, foe, field, cand=None):
+    x0, y0 = me.on, foe.on
+    aimed = max(_usable(y0, True), key=lambda k: sim.damage(y0, x0, k, field), default=None)
+    mine = sorted([i for i in me.alive() if i != me.act], key=lambda i: -tempo(me, i, foe, field))
+    if cand is not None and cand in mine: mine.remove(cand); mine.insert(0, cand)
+    theirs = sorted([j for j in foe.alive() if j != foe.act], key=lambda j: -tempo(foe, j, me, field))
+    R = [me.act] + mine + [None] * (2 - len(mine)); C = [foe.act] + theirs + [None] * (2 - len(theirs)); out = []
+    for band in ("fast", "mid", "long"):
+        for r, i in enumerate(R):
+            for c, j in enumerate(C):
+                if i is None or j is None: out += [0.0, 0.0, 0.0]; continue
+                a, b = me.mons[i], foe.mons[j]
+                if band == "fast":
+                    dab = _best(a, b, field) / max(b.hp, 1e-3); dba = _best(b, a, field) / max(a.hp, 1e-3)
+                    if r > 0 and c == 0 and aimed: dba += sim.damage(y0, a, aimed, field) / max(a.hp, 1e-3)
+                    A, T_ = min(2, dab) + min(2, dba), min(2, dab) - min(2, dba)
+                elif band == "mid":
+                    dab, dba = _best(a, b, field), _best(b, a, field)
+                    nm = min(9, -(-b.hp // dab) if dab > 0 else 9); ny = min(9, -(-a.hp // dba) if dba > 0 else 9)
+                    A, T_ = 2 / (nm + ny), (ny - nm + (0.5 if sim.speed(a) > sim.speed(b) else -0.5)) / (ny + nm)
+                else:
+                    v = V(a.key, b.key); A, T_ = (a.hp + b.hp) / 2, v * (a.hp + b.hp) / 2 + (a.hp - b.hp) / 2
+                out += [A, T_, 1.0]
+    return out
+def surface_logit(me, i, foe, field):
+    f = surface(me, foe, field, cand=i)
+    return SURF["b0"] + sum(w * (v - m) / sd for v, m, sd, w in zip(f, SURF["mu"], SURF["sd"], SURF["w"]))
+
+DEAD = {"on": os.environ.get("DEAD", "1") == "1"}
+def dead_move(me, foe, field, m):
+    x, y = me.on, foe.on; d = mu.M.get(m, {})
+    if not m or x.hp <= 0 or y.hp <= 0 or m == "struggle": return False
+    if d.get("category") == "Status":
+        if d.get("heal") and d.get("target") == "self": return x.hp >= 1.0
+        if d.get("volatileStatus") == "yawn": return bool(y.status or y.drowsy or y.s.abil in ("Insomnia", "Vital Spirit", "Comatose", "Purifying Salt"))
+        st = d.get("status")
+        if st and d.get("target") == "normal":
+            ty = set(y.s.types)
+            if y.status or y.s.abil in ("Purifying Salt", "Comatose", "Good as Gold"): return True
+            if st == "brn": return "Fire" in ty or y.s.abil == "Water Veil"
+            if st == "par": return "Electric" in ty or (m == "thunderwave" and "Ground" in ty)
+            if st in ("psn", "tox"): return bool({"Poison", "Steel"} & ty) and x.s.abil != "Corrosion"
+            if st == "slp": return y.s.abil in ("Insomnia", "Vital Spirit") or (d.get("flags", {}).get("powder") and ("Grass" in ty or y.s.abil == "Overcoat" or y.item == "safetygoggles"))
+        return False
+    return d.get("target") in FOE_TARGET and sim.damage(x, y, m, field) <= 0
+def dead_cost(): return TEMPO["k"] * abs(SURF["b0"])
+
+def swcost(me, foe, field, x):
+    if x[0] != "s":
+        return dead_cost() if DEAD["on"] and x[0] == "m" and dead_move(me, foe, field, x[1]) else 0.0
+    if not TEMPO["on"] or foe.on.hp <= 0: return WEIGHT["switch"]
+    return -TEMPO["k"] * (surface_logit if TEMPO.get("model", "surface") == "surface" else switch_logit)(me, x[1], foe, field)
+
+bt_THREAT = {"on": os.environ.get("THREAT") == "1",
+          "stage": {6: (-0.072, 0.207, 0.291), 5: (-0.047, 0.143, 0.406), 4: (0.336, -0.107, 0.450),
+                    3: (0.338, -0.054, 0.329), 2: (0.142, 0.059, 0.074)}}
+def _threats(me, foe):
+    field = getattr(me, "field", set()) or set()
+    rng = chip = kf = 0
+    for j in foe.alive():
+        d = foe.mons[j]; r = c = f = False
+        for i in me.alive():
+            a = me.mons[i]
+            for m in a.s.atk:
+                if m in sim.FIRST: continue
+                dmg = sim.damage(a, d, m, field)
+                if dmg >= d.hp:
+                    r = True
+                    if d.hp < 1.0 and dmg < 1.0: c = True
+                    if sim.priority(a, d, m, field) > 0 or sim.speed(a) > sim.speed(d): f = True
+            if r and c and f: break
+        rng += r; chip += c; kf += f
+    return rng, chip, kf
+def threat_value(a, b):
+    ra, ca, fa = _threats(a, b); rb, cb, fb = _threats(b, a)
+    wr, wc, wk = bt_THREAT["stage"][max(2, min(6, len(a.alive()) + len(b.alive())))]
+    return wr * (ra - rb) + wc * (ca - cb) + wk * (fa - fb)
+
+_COVER = {}
+
+STAGES = {"log": True, "w": 0.23}
+_USE = {}
+def _stage_val(m):
+    u = _USE.get(m.s)
+    if u is None:
+        c = [mu.M[k]["category"] for k in m.s.moves if k in mu.M]; n = max(1, sum(x != "Status" for x in c))
+        u = _USE[m.s] = (sum(x == "Physical" for x in c) / n, sum(x == "Special" for x in c) / n)
+    v = 0.0
+    for k, s_ in m.b.items():
+        if not s_ or k not in ("atk", "def", "spa", "spd", "spe"): continue
+        w = u[0] if k == "atk" else u[1] if k == "spa" else 1.0
+        v += w * math.log((2 + s_) / 2 if s_ > 0 else 2 / (2 - s_))
+    return v
+
+GRADE = {"on": True}
+
+KOANG = {"w": 0.0}
+_HITS = {}
+def _hits_to_ko(x, y, field):
+    k = (x.s, x.item, tuple(sorted((x.b or {}).items())) if isinstance(x.b, dict) else repr(x.b), y.s, y.item,
+         tuple(sorted((y.b or {}).items())) if isinstance(y.b, dict) else repr(y.b), field)
+    d = _HITS.get(k)
+    if d is None:
+        if len(_HITS) > 300000: _HITS.clear()
+        d = _HITS[k] = (max((sim.damage(x, y, m, set(field)) for m in x.s.atk if m not in sim.FIRST), default=0.0),
+                        sim.speed(x) > sim.speed(y))
+    dmg, fast = d
+    if dmg <= 0: return 9.0
+    return max(0.75, math.ceil(y.hp / dmg - 1e-9) - (0.25 if fast else 0.0))
+def ko_angles(a, b):
+    field = frozenset(getattr(a, "field", set()) or ())
+    al, bl = a.alive(), b.alive()
+    mine = sum(1.0 / min(_hits_to_ko(a.mons[i], b.mons[j], field) for i in al) for j in bl)
+    theirs = sum(1.0 / min(_hits_to_ko(b.mons[j], a.mons[i], field) for j in bl) for i in al)
+    return mine - theirs
+
+MATCH = {"on": True, "active": 0.31, "cover": 0.62}
+_BLOWS, _RACED = {}, {}
+def _state(m):
+    pp = m.pp.values()
+    return (m.s, m.item, m.status, tuple(m.b.values()) if any(m.b.values()) else 0, m.focus, m.lock, tuple(k for k, v in m.pp.items() if v <= 0) if 0 in pp else 0)
+def _hits(x, y, kx, ky, scr, tw):
+    k = (kx, ky, scr, tw); r = _BLOWS.get(k)
+    if r is not None: return r
+    if len(_BLOWS) > 400000: _BLOWS.clear()
+    keep = y.hp, y.hit, getattr(y, "reflect", False), getattr(y, "lscreen", False); y.reflect, y.lscreen = scr; f = set(); out = []
+    ms = [m for m in x.s.atk if m not in sim.FIRST and x.pp.get(m, 1) > 0]
+    if x.lock in ms: ms = [x.lock]
+    for full in (1.0, 0.5):
+        y.hp = full; b = p = 0.0
+        for m in ms:
+            pr = sim.priority(x, y, m, f)
+            if pr == -99: continue
+            d = sim.damage(x, y, m, f) * (1.0 if mu.M[m].get("multiaccuracy") else sim.hit_chance(x, y, m))
+            b = max(b, d); p = max(p, d if pr > 0 else 0.0)
+        out += [b, p]
+    y.hp, y.hit, y.reflect, y.lscreen = keep
+    r = _BLOWS[k] = (*out, sim.speed(x)); return r
+def _per_turn(m):
+    t = 1 / 16 if m.item == "leftovers" else 0.0
+    if m.s.abil != "Magic Guard": t -= {"brn": 1 / 16, "psn": 1 / 8, "tox": (m.tox + 2) / 16}.get(m.status, 0.0)
+    return t
+def raced(x, y, kx, ky, sx, sy, tx, ty):
+    k = (kx, ky, round(x.hp * 50), round(y.hp * 50), x.sleep if x.status == "slp" else 0, y.sleep if y.status == "slp" else 0, x.disguise, y.disguise, x.tox, y.tox, sx, sy, tx, ty)
+    r = _RACED.get(k)
+    if r is not None: return r
+    if len(_RACED) > 400000: _RACED.clear()
+    A, B = _hits(x, y, kx, ky, sy, tx), _hits(y, x, ky, kx, sx, ty); hx, hy = max(0.01, k[2] / 50), max(0.01, k[3] / 50); zx, zy, ux, uy = k[4], k[5], _per_turn(x), _per_turn(y)
+    dx, dy, fx, fy = x.disguise, y.disguise, x.item == "focussash", y.item == "focussash"
+    for t in range(14):
+        ax, px = (A[0], A[1]) if hy >= 0.999 else (A[2], A[3]); ay, py = (B[0], B[1]) if hx >= 0.999 else (B[2], B[3])
+        qx, qy = px >= hy and px > 0, py >= hx and py > 0; cx, cy = zx <= 0, zy <= 0; zx -= zx > 0; zy -= zy > 0
+        for mine in ((True, False) if (qx if qx != qy else A[4] >= B[4]) else (False, True)):
+            d = (px if qx else ax) if mine else (py if qy else ay)
+            if d <= 0 or hx <= 0 or hy <= 0: continue
+            if mine and cx:
+                if dy: dy = False; hy -= 1 / 8
+                elif fy and hy >= 0.999 and d >= hy: hy = 0.01; fy = False
+                else: hy -= d
+            elif not mine and cy:
+                if dx: dx = False; hx -= 1 / 8
+                elif fx and hx >= 0.999 and d >= hx: hx = 0.01; fx = False
+                else: hx -= d
+        if hx <= 0 or hy <= 0: break
+        hx, hy = min(1.0, hx + ux), min(1.0, hy + uy)
+        if hx <= 0 or hy <= 0: break
+    r = _RACED[k] = max(0.0, hx) - max(0.0, hy); return r
+def matchup(a, b, al, bl):
+    sa, sb = [(t.screens["reflect"] > 0, t.screens["lightscreen"] > 0) for t in (a, b)]; ta, tb = a.tw > 0, b.tw > 0
+    A = [(a.mons[i], _state(a.mons[i])) for i in al]; B = [(b.mons[j], _state(b.mons[j])) for j in bl]
+    T = [[raced(x, y, kx, ky, sa, sb, ta, tb) for y, ky in B] for x, kx in A]
+    front = T[al.index(a.act)][bl.index(b.act)] if a.on.hp > 0 and b.on.hp > 0 else 0.0
+    return MATCH["active"] * front + MATCH["cover"] * (sum(max(r[j] for r in T) for j in range(len(B))) / len(B) + sum(map(min, T)) / len(A))
+
+SCORE = {"chance": True, "k": 1.6}
+def value(a, b):
+    v = _points(a, b)
+    return 1.25 * (2 / (1 + math.exp(-SCORE["k"] * v)) - 1) + 0.002 * v if SCORE["chance"] else v
+def chance(v):
+    return max(0.0, min(1.0, (v / 1.25 + 1) / 2)) if SCORE["chance"] else 1 / (1 + math.exp(-max(-30.0, min(30.0, SCORE["k"] * v))))
+def points(v):
+    if not SCORE["chance"]: return v
+    lo, hi = -11.5, 11.5
+    for _ in range(30):
+        m = (lo + hi) / 2; lo, hi = (m, hi) if 1.25 * (2 / (1 + math.exp(-SCORE["k"] * m)) - 1) + 0.002 * m < v else (lo, m)
+    return (lo + hi) / 2
+
+def _points(a, b):
+    al, bl = a.alive(), b.alive()
+    if not bl: return (10.0 + (0.5 * sum(0.6 + 0.4 * a.mons[i].hp for i in al) if GRADE["on"] else 0.0)) if al else 0.0
+    if not al: return -10.0 - (0.5 * sum(0.6 + 0.4 * b.mons[j].hp for j in bl) if GRADE["on"] else 0.0)
+    mat = sum(0.6 + 0.4 * a.mons[i].hp for i in al) - sum(0.6 + 0.4 * b.mons[i].hp for i in bl)
+    x, y = a.on, b.on
+    if MATCH["on"]: match = matchup(a, b, al, bl)
+    else:
+        ka, kb = tuple(a.mons[i].key for i in al), tuple(b.mons[j].key for j in bl)
+        cover = _COVER.get((ka, kb))
+        if cover is None:
+            cover = _COVER[ka, kb] = sum(any(V(p, q) == 1 for p in ka) for q in kb) / len(kb) \
+                                   - sum(any(V(q, p) == 1 for q in kb) for p in ka) / len(ka)
+        match = V(x.key, y.key) * WEIGHT["edge"] + WEIGHT["cover"] * cover
+    boosts = (STAGES["w"] * (_stage_val(x) - _stage_val(y)) if STAGES["log"] else
+              0.08 * (sum(max(-2, min(4, v)) for v in x.b.values()) - sum(max(-2, min(4, v)) for v in y.b.values())))
+    status = 0.15 * (sum(b.mons[j].status is not None for j in bl) - sum(a.mons[i].status is not None for i in al))
+    na, nb = (sum(i != a.act for i in al), sum(j != b.act for j in bl)) if HAZARD["bench"] else (len(al), len(bl))
+    rocks = 0.15 * (b.rocks * nb - a.rocks * na) / 2 + 0.08 * (b.tspikes * nb - a.tspikes * na) / 2
+    screens = 0.04 * (sum(a.screens.values()) - sum(b.screens.values()))
+    tw = 0.05 * (a.tw - b.tw)
+    thr = threat_value(a, b) if bt_THREAT["on"] else 0.0
+    if KOANG["w"]: thr += KOANG["w"] * ko_angles(a, b)
+    return mat + match + boosts + status + rocks + screens + tw + thr
+
+HAZARD = {"bench": True}
+def solve(P, iters=120):
+    n, m = len(P), len(P[0]); rc = [0] * n; cc = [0] * m; ru = [0.0] * n; cu = [0.0] * m
+    i = 0
+    for _ in range(iters):
+        rc[i] += 1
+        for j in range(m): cu[j] += P[i][j]
+        j = min(range(m), key=cu.__getitem__); cc[j] += 1
+        for k in range(n): ru[k] += P[k][j]
+        i = max(range(n), key=ru.__getitem__)
+    return rc, cc
+
+def rollout(a, b, field):
+    if not a.alive() or not b.alive(): return value(a, b)
+    A, Bm = actions(a, b, field), actions(b, a, field); P = []
+    for x in A:
+        row = []
+        for y in Bm:
+            ca, cb, f = a.clone(), b.clone(), set(field); turn(ca, cb, f, x, y, True); row.append(value(ca, cb))
+        P.append(row)
+    i = max(range(len(A)), key=lambda i: min(P[i])); j = min(range(len(Bm)), key=lambda j: max(P[k][j] for k in range(len(A))))
+    return P[i][j]
+
+LOOK = {"on": True, "max": 3, "seq": False}
+DELAY = {"tailwind", "healingwish", "reflect", "lightscreen", "auroraveil", "focusenergy", "wish", "yawn", "stealthrock", "toxicspikes", "toxic", "leechseed"}
+def race(a, b, field):
+    x, y = a.on, b.on
+    if x.hp <= 0 or y.hp <= 0: return 1
+    dx, dy = _best(x, y, field), _best(y, x, field)
+    nx = -(-y.hp // dx) if dx > 0 else 9; ny = -(-x.hp // dy) if dy > 0 else 9
+    return int(min(nx, ny, 9))
+def race_in(me, i, foe, field):
+    m, y = me.mons[i], foe.on
+    if m.hp <= 0 or y.hp <= 0: return 1
+    mv = max(_usable(y, True), key=lambda k: sim.damage(y, me.on, k, field), default=None)
+    left = m.hp - (sim.damage(y, m, mv, field) if mv else 0.0)
+    if left <= 0: return 1
+    dm, dy = _best(m, y, field), _best(y, m, field)
+    nm = -(-y.hp // dm) if dm > 0 else 9; ny = -(-left // dy) if dy > 0 else 9
+    return int(min(nm, ny, 9))
+def depth(a, b, field):
+    d = race(a, b, field)
+    for me, foe in ((a, b), (b, a)):
+        if LOOK.get("seq", True) and threatened(me, foe, field):
+            bench = [i for i in me.alive() if i != me.act]
+            if bench: d = max(d, 1 + max(race_in(me, i, foe, field) for i in bench))
+    d = min(LOOK["max"], d)
+    pend = a.tw or b.tw or a.hwish or b.hwish or any(a.screens.values()) or any(b.screens.values()) \
+        or a.on.wish or b.on.wish or a.on.drowsy or b.on.drowsy or any(v > 0 for v in a.on.b.values()) or any(v > 0 for v in b.on.b.values()) \
+        or any(m in DELAY or m in a.on.s.setup for m in a.on.s.moves) or any(m in DELAY or m in b.on.s.setup for m in b.on.s.moves)
+    return max(1, min(LOOK["max"], d + (1 if pend else 0)))
+
+RINGS = {"on": True}
+def rollout_k(a, b, field, k, rings=None):
+    rings = RINGS["on"] if rings is None else rings; vs = [value(a, b)] if rings else []
+    for _ in range(k):
+        if not a.alive() or not b.alive(): break
+        A, Bm = actions(a, b, field), actions(b, a, field); P = []
+        sc = LOOK.get("seq", True) and LOOK.get("seqcost", True)
+        SA = {x: swcost(a, b, field, x) for x in A} if sc else {x: 0.0 for x in A}
+        SB = {y: swcost(b, a, field, y) for y in Bm} if sc else {y: 0.0 for y in Bm}
+        for x in A:
+            row = []
+            for y in Bm:
+                ca, cb, f = a.clone(), b.clone(), set(field); turn(ca, cb, f, x, y, True); row.append(value(ca, cb) - (SA[x] - SB[y]))
+            P.append(row)
+        if LOOK.get("mixed"):
+            rc, cc = solve(P, 40); i = max(range(len(A)), key=rc.__getitem__); j = max(range(len(Bm)), key=cc.__getitem__)
+        else:
+            i = max(range(len(A)), key=lambda i: min(P[i])); j = min(range(len(Bm)), key=lambda j: max(P[r][j] for r in range(len(A))))
+        f = set(field); turn(a, b, f, A[i], Bm[j], True); field = f
+        if rings: vs.append(value(a, b))
+    return (sum(vs) + vs[-1] * (k + 1 - len(vs))) / (k + 1) if rings else value(a, b)
+
+def _p(me, foe, act_):
+    if act_[0] != "m" or not act_[1] or mu.M[act_[1]].get("multiaccuracy"): return 1.0
+    return sim.hit_chance(me.on, foe, act_[1])
+
+def cell(a, b, field, x, y, D, rings=None):
+    ta = b.mons[y[1]] if y[0] == "s" else b.on; tb = a.mons[x[1]] if x[0] == "s" else a.on
+    pa, pb = _p(a, ta, x), _p(b, tb, y)
+    br = [(wa * wb, ha, hb) for wa, ha in (((pa, True), (1 - pa, False)) if pa < 1 else ((1.0, None),))
+          for wb, hb in (((pb, True), (1 - pb, False)) if pb < 1 else ((1.0, None),)) if wa * wb > 0]
+    tied = sim.speed(a.on) == sim.speed(b.on); v = 0.0
+    for tie in ((True, False) if tied else (True,)):
+        for w, ha, hb in br:
+            ca, cb, f = a.clone(), b.clone(), set(field); ca.on.force_hit, cb.on.force_hit = ha, hb
+            turn(ca, cb, f, x, y, tie)
+            for m in ca.mons + cb.mons: m.force_hit = None
+            if LOOK["on"] and D > 1: v += w * rollout_k(ca, cb, f, D - 1, rings)
+            else: v += w * (rollout(ca, cb, f) if "yawn" in (x[1], y[1]) or ca.on.drowsy or cb.on.drowsy else value(ca, cb))
+    return v / (2 if tied else 1)
+
+def replay_games():
+    out = []
+    for p in sorted(glob.glob(os.path.join(ROOT, "data/replays/logs/*.json.gz"))):
+        r, x = games.parse(p), leads.game(p)
+        if not r or not x: continue
+        log = json.load(gzip.open(p, "rt"))["log"].split("\n")
+        prev = collections.defaultdict(list); seen = {}
+        for ln in log:
+            f = ln.split("|")
+            if len(f) > 3 and f[1] == "poke": prev[f[2]].append(games.family(f[3]))
+            if len(f) > 3 and f[1] in ("switch", "drag"): seen.setdefault((f[2][:2], games.family(f[3])), len(seen))
+        sides = {}
+        for s in ("p1", "p2"):
+            mega = x["mega"].get(s)
+            name = lambda sp: mega if mega and sp.startswith(mega.split("-Mega")[0]) else sp
+            lead = x["lead"][s]; back = sorted((sp for sp in r["brought"][s] if sp != lead), key=lambda sp: (seen.get((s, sp), 99), sp))
+            trio = [name(lead)] + [name(sp) for sp in back]
+            sides[s] = (trio, prev[s])
+        if all(len(sides[s][0]) == 3 and all(n in bt_pool for n in sides[s][0]) for s in sides):
+            out.append((sides, r["w"]))
+    return out
+
+def pick3(six, foe_six):
+    foes = []
+    for sp in foe_six:
+        c = [k for k in meta.top if k == sp or k.startswith(sp + "-Mega")] or ([sp] if sp in bt_pool else [])
+        foes += c[:1]
+    best = None
+    for tri in itertools.combinations(six, 3):
+        if sum(MEGAHOLD(k.split("*")[0]) for k in tri) > 1: continue
+        sc = sum(meta.w.get(f, 0.02) * (sum(V(k, f) for k in tri) + 2 * any(V(k, f) == 1 for k in tri)) for f in foes)
+        if not best or sc > best[0]: best = (sc, tri)
+    tri = list(best[1]); lead = max(tri, key=lambda k: sum(meta.w.get(f, 0.02) * V(k, f) for f in foes))
+    tri.remove(lead); return [lead] + tri
+
+GAMES = {"on": True, "turns": 10, "ours": 8, "theirs": 3}
+def _w(f): return meta.w.get(f, 0.02)
+def _tri_sum(tri, foes, w=_w):
+    return sum(w(f) * (sum(V(k, f) for k in tri) + 2 * any(V(k, f) == 1 for k in tri)) for f in foes)
+def _lead_of(tri, foes, w=_w):
+    tri = list(tri); lead = max(tri, key=lambda k: sum(w(f) * V(k, f) for f in foes)); tri.remove(lead); return [lead] + tri
+def _trios(six, mega=None):
+    for tri in itertools.combinations(six, 3):
+        n = sum(MEGAHOLD(k.split("*")[0]) for k in tri)
+        if n > 1 or (mega and n != 1): continue
+        yield tri
+def short_game(ours, theirs, turns):
+    a, b = Team(list(ours)), Team(list(theirs)); field = set()
+    enter(a, b, field, 0); enter(b, a, field, 0)
+    return rollout_k(a, b, field, turns, False)
+def pick3_games(six, foe_keys, mega=None, turns=None, n_ours=None, n_theirs=None, info=None):
+    turns = turns or GAMES["turns"]; n_ours = n_ours or GAMES["ours"]; n_theirs = n_theirs or GAMES["theirs"]
+    one = lambda f: 1.0
+    ranked = sorted(_trios(six, mega), key=lambda t: -_tri_sum(t, foe_keys))
+    if not ranked: ranked = sorted(_trios(six), key=lambda t: -_tri_sum(t, foe_keys))
+    cand = ranked[:n_ours]
+    for k in six:
+        t = next((t for t in ranked if k in t), None)
+        if t and t not in cand: cand.append(t)
+    theirs = [_lead_of(t, six, one) for t in sorted(_trios(foe_keys), key=lambda t: -_tri_sum(t, six, one))[:n_theirs]]
+    scores = []
+    for t in cand:
+        tri = _lead_of(t, foe_keys)
+        scores.append((sum(short_game(tri, th, turns) for th in theirs) / max(1, len(theirs)), tri))
+    scores.sort(key=lambda s: -s[0])
+    if info is not None: info.update(scores=[(round(v, 3), [k.split("*")[0] for k in tr]) for v, tr in scores], theirs=[[k.split("*")[0] for k in th] for th in theirs])
+    return list(scores[0][1])
+
+def bt__nm(m): return m.key.split("*")[0].lstrip("f")
+def _snap(t): return [(m.hp, m.status, dict(m.b), m.item, m.disguise) for m in t.mons]
+def _events(a0, b0, a, b, x, y, order):
+    ev = []
+    for side, t0, t, mine in (("us", a0, a, x), ("them", b0, b, y)):
+        for i, (h, st, bs, it, dg) in enumerate(t0):
+            m = t.mons[i]
+            if h > 0 and m.hp <= 0:
+                slow = order and order[0] != side and mine[0] == "m"
+                ev.append((f"KO of {side}", f"{bt__nm(m)} fainted ({'outsped, never acted' if slow else 'after acting / switching'})"))
+            if st is None and m.status is not None and m.hp > 0: ev.append((f"status on {side}", f"{m.status} on {bt__nm(m)}"))
+            db = sum(m.b.values()) - sum(bs.values())
+            if m is not t.on and not any(m.b.values()): db = 0
+            if db >= 2: ev.append((f"boost {side}", f"+{db} {bt__nm(m)}"))
+            if db <= -2: ev.append((f"drop {side}", f"{db} {bt__nm(m)}"))
+            if it and m.item != it: ev.append((f"item used {side}", f"{it} ({bt__nm(m)})"))
+            if dg and not m.disguise: ev.append((f"Disguise broken {side}", bt__nm(m)))
+        if mine[0] == "s": ev.append((f"switch {side}", f"→ {bt__nm(t.mons[mine[1]])}"))
+        if mine[0] == "m" and mine[1] in sim.PROTECT: ev.append((f"protect {side}", bt__nm(t.on)))
+    return ev
+
+Bt = part(B=builds, HERE=ROOT, M=meta, T=sixes_built, THREAT=bt_THREAT, _nm=bt__nm, g=games, ls=leads, mu=mu, pool=bt_pool, sim=sim)
+
+def vs_S(name, item, spread, abil, moves): return (name, item, spread, abil, moves)
+TEAMS = {
+ "example": dict(
+   five=[vs_S("Ceruledge", "focussash", "Adamant:1/32/1/0/0/32", "weakarmor", "poltergeist swordsdance shadowsneak bitterblade"),
+         vs_S("Cinderace", "widelens", "Jolly:2/32/0/0/0/32", "libero", "pyroball highjumpkick uturn gunkshot"),
+         vs_S("Hydreigon", "choicespecs", "Timid:2/0/0/32/0/32", "levitate", "dracometeor darkpulse flamethrower earthpower"),
+         vs_S("Primarina", "sitrusberry", "Modest:32/0/24/0/0/10", "torrent", "moonblast aquajet sparklingaria encore"),
+         vs_S("Golisopod-Mega", "golisopite", "Adamant:32/32/0/0/2/0", "toughclaws", "suckerpunch leechlife swordsdance ironhead")],
+   slot={"latias": vs_S("Latias", "leftovers", "Timid:2/0/0/32/0/32", "levitate", "tailwind healingwish dracometeor mistball")}),
+ "team3": dict(
+   five=[vs_S("Dragonite-Mega", "dragoninite", "Modest:2/0/0/32/0/32", "multiscale", "dracometeor fireblast roost thunderbolt"),
+         vs_S("Mimikyu", "lifeorb", "Jolly:2/32/0/0/0/32", "disguise", "playrough shadowsneak swordsdance shadowclaw"),
+         vs_S("Cinderace", "widelens", "Jolly:2/32/0/0/0/32", "libero", "pyroball highjumpkick uturn gunkshot"),
+         vs_S("Grimmsnarl", "lightclay", "Careful:32/0/18/0/15/1", "prankster", "reflect lightscreen partingshot spiritbreak"),
+         vs_S("Kingambit", "blackglasses", "Adamant:32/32/2/0/0/0", "supremeoverlord", "suckerpunch kowtowcleave ironhead swordsdance")],
+   slot={"ceruledge":        vs_S("Ceruledge", "focussash", "Adamant:1/32/1/0/0/32", "weakarmor", "poltergeist swordsdance shadowsneak bitterblade"),
+         "latios":           vs_S("Latios", "choicespecs", "Timid:2/0/0/32/0/32", "levitate", "dracometeor mysticalfire lusterpurge aurasphere"),
+         "latios_sb_for_as": vs_S("Latios", "choicespecs", "Timid:2/0/0/32/0/32", "levitate", "dracometeor mysticalfire lusterpurge shadowball"),
+         "latios_sb_for_mf": vs_S("Latios", "choicespecs", "Timid:2/0/0/32/0/32", "levitate", "dracometeor shadowball lusterpurge aurasphere")}),
+}
+
+def add(key, name, item, spread, abil, moves):
+    sid = mu.sid_of(name); P = mu.P[sid]
+    ab = next((v for v in P["abilities"].values() if mu.sid_of(v) == mu.sid_of(abil)), abil)
+    s = sim.Set(name, P["types"], ab, mu.stats(sid, spread), moves.split(), item); s.spread = spread
+    Bt.pool[key] = s; return key
+
+def sixes(team):
+    T = TEAMS[team]; five = [add(f"{s[0]}*v{i}", *s) for i, s in enumerate(T["five"])]
+    return {v: five + [add(f"{s[0]}*{v}", *s)] for v, s in T["slot"].items()}
+
+Vs = part(Bt=Bt, S=vs_S, mu=mu, sim=sim)
+
+def label(team, x):
+    if x[0] == "s": return "→ " + Bt._nm(team.mons[x[1]])
+    return Bt.mu.M.get(x[1], {}).get("name", x[1]) if x[1] else "Struggle"
+
+def cell_play(a, b, field, x, y, D):
+    tied = sim.speed(a.on) == sim.speed(b.on); v = 0.0
+    for tie in ((True, False) if tied else (True,)):
+        ca, cb, f = a.clone(), b.clone(), set(field); Bt.turn(ca, cb, f, x, y, tie)
+        if Bt.LOOK["on"] and D > 1: v += Bt.rollout_k(ca, cb, f, D - 1)
+        else: v += Bt.rollout(ca, cb, f) if "yawn" in (x[1], y[1]) or ca.on.drowsy or cb.on.drowsy else Bt.value(ca, cb)
+    return v / (2 if tied else 1)
+
+def trace(ours, theirs, rng, force=None, max_turns=50):
+    force = force or {}
+    a, b = Bt.Team(ours), Bt.Team(theirs); field = set()
+    Bt.enter(a, b, field, 0); Bt.enter(b, a, field, 0); T = []
+    for t in range(1, max_turns + 1):
+        if not a.alive() or not b.alive(): break
+        A, Bm = Bt.actions(a, b, field), Bt.actions(b, a, field)
+        SA = {x: Bt.swcost(a, b, field, x) for x in A}; SB = {y: Bt.swcost(b, a, field, y) for y in Bm}
+        D = Bt.depth(a, b, field) if Bt.LOOK["on"] else 1
+        P = [[cell_play(a, b, field, x, y, D) - (SA[x] - SB[y]) for y in Bm] for x in A]
+        rc, cc = Bt.solve(P)
+        rc = [c if c >= 0.08 * sum(rc) else 0 for c in rc]; cc = [c if c >= 0.08 * sum(cc) else 0 for c in cc]
+        x = rng.choices(A, weights=rc)[0]; y = rng.choices(Bm, weights=cc)[0]
+        fx, fy = force.get(t, (None, None)); forced = fx is not None or fy is not None
+        if fx is not None: x = A[fx]
+        if fy is not None: y = Bm[fy]
+        hp = lambda tm: [dict(name=Bt._nm(m), hp=round(m.hp, 3), status=m.status) for m in tm.mons]
+        row = dict(t=t, D=D, us=Bt._nm(a.on), them=Bt._nm(b.on), hp_us=hp(a), hp_them=hp(b),
+                   opts_us=[label(a, o) for o in A], opts_them=[label(b, o) for o in Bm],
+                   table=[[round(v, 3) for v in r] for r in P],
+                   mix_us=[round(c / sum(rc), 3) for c in rc], mix_them=[round(c / sum(cc), 3) for c in cc],
+                   pick_us=A.index(x), pick_them=Bm.index(y), forced=forced, v0=round(Bt.value(a, b), 3))
+        order = None
+        if x[0] == "m" and y[0] == "m" and x[1] and y[1]:
+            ka = (sim.priority(a.on, b.on, x[1], field), sim.speed(a.on)); kb = (sim.priority(b.on, a.on, y[1], field), sim.speed(b.on))
+            order = ("us", "them") if ka > kb else ("them", "us") if kb > ka else None
+        s0a, s0b = Bt._snap(a), Bt._snap(b)
+        sim.ROLL = rng; Bt.turn(a, b, field, x, y); sim.ROLL = None
+        row["events"] = [f"{k}: {v}" for k, v in Bt._events(s0a, s0b, a, b, x, y, order)]
+        row["v1"] = round(Bt.value(a, b), 3); T.append(row)
+    v = Bt.value(a, b)
+    return dict(result=1 if v > 0 else -1 if v < 0 else 0, turns=T, ours=[Bt._nm(m) for m in a.mons], theirs=[Bt._nm(m) for m in b.mons])
+
+def setup(gi=0, seed=1, team="team3", version="ceruledge", si=0, n=450):
+    with contextlib.redirect_stdout(io.StringIO()):
+        six = Vs.sixes(team)[version]; games = Bt.replay_games()
+    sample = random.Random(99).sample(games, min(n, len(games)))
+    sides, w = sample[gi]; trio, prev = sides[("p1", "p2")[si]]
+    ours = Bt.pick3(six, prev); gs = (seed * 1000003 + gi * 2 + si) & 0x7fffffff
+    rng = random.Random(gs); random.seed(gs)
+    return ours, trio, prev, rng
+
+def show(G):
+    print(f"ours: {', '.join(G['ours'])}   theirs: {', '.join(G['theirs'])}\n")
+    for r in G["turns"]:
+        hp = lambda L: "  ".join(f"{m['name']} {m['hp']:.0%}" + (f" ({m['status']})" if m['status'] else "") for m in L)
+        print(f"── turn {r['t']}{'  [BRANCH]' if r['forced'] else ''} · {r['us']} vs {r['them']} · looks {r['D']} turn(s) ahead · position {r['v0']:+.2f}")
+        print(f"   us:   {hp(r['hp_us'])}\n   them: {hp(r['hp_them'])}")
+        w = max(len(o) for o in r["opts_us"]) + 2
+        print(" " * (w + 9) + "".join(f"{o[:11]:>12s}" for o in r["opts_them"]))
+        print(" " * (w + 9) + "".join(f"{p:>12.0%}" for p in r["mix_them"]))
+        for i, (o, p) in enumerate(zip(r["opts_us"], r["mix_us"])):
+            cells = "".join(("[" if (i == r["pick_us"] and j == r["pick_them"]) else " ") + f"{v:+9.2f}" + ("]" if (i == r["pick_us"] and j == r["pick_them"]) else " ") + " " for j, v in enumerate(r["table"][i]))
+            print(f"   {o:<{w}s}{p:>5.0%} {cells}")
+        print(f"   → {r['opts_us'][r['pick_us']]} / {r['opts_them'][r['pick_them']]}" + (f"   · {'; '.join(r['events'])}" if r['events'] else ""))
+        print(f"   position after: {r['v1']:+.2f}\n")
+    print({1: "WIN", -1: "LOSS", 0: "DRAW"}[G["result"]])
+
+def main(argv):
+    args = list(argv); out = None; force = {}
+    if "--json" in args: i = args.index("--json"); out = args[i + 1]; del args[i:i + 2]
+    while "--force" in args:
+        i = args.index("--force"); t, fx, fy = args[i + 1].split(":"); del args[i:i + 2]
+        force[int(t)] = (None if fx == "-" else int(fx), None if fy == "-" else int(fy))
+    gi = int(args[0]) if args else 0; seed = int(args[1]) if len(args) > 1 else 1
+    team = args[2] if len(args) > 2 else "example"; version = args[3] if len(args) > 3 else "latias"
+    ours, trio, prev, rng = setup(gi, seed, team, version)
+    G = trace(ours, trio, rng, force); G["their_six"] = prev
+    show(G)
+    if out: json.dump(G, open(out, "w"), indent=1)
+
+W = part(Bt=Bt, Vs=Vs, sim=sim)
+
 SHOWDOWN = os.path.join(ROOT, "data", "simulator", "pokemon-showdown")
 FORMAT = "gen9championsbssregmd"
 LADDER_TEAMS = os.path.join(ROOT, "data", "ladder_teams.json")
@@ -5412,6 +7026,8 @@ class _ErrLog:
     def flush(s): s.under.flush()
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["test"]: sim.test(); sys.exit()
+    if sys.argv[1:2] == ["watch"]: W.main(sys.argv[2:]); sys.exit()
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8777
     os.makedirs(os.path.join(ROOT, "data", "runs"), exist_ok=True)
     sys.stderr = _ErrLog(os.path.join(ROOT, "data", "runs", "errors.log" if port == 8777 else f"errors_{port}.log"), sys.stderr)
