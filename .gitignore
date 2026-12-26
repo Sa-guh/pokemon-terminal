@@ -1,0 +1,8 @@
+/data/*
+!/data/switch_surface.json
+!/data/ladder_habits.json
+!/data/ladder_teams.json.gz
+!/data/showdown/
+.ipynb_checkpoints/
+__pycache__/
+.DS_Store

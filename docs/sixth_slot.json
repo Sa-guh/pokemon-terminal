@@ -1,0 +1,90 @@
+[
+ {
+  "set": "Latias, current sixth",
+  "speed": 178,
+  "wins_1v1": 0.14,
+  "losses_1v1": 0.79,
+  "team_rate": 0.757,
+  "games": 600
+ },
+ {
+  "set": "Garchomp, Mega Z special",
+  "speed": 223,
+  "wins_1v1": 0.56,
+  "losses_1v1": 0.34,
+  "team_rate": 0.73,
+  "games": 600
+ },
+ {
+  "set": "Garchomp, Sash rocks",
+  "speed": 169,
+  "wins_1v1": 0.42,
+  "losses_1v1": 0.4,
+  "team_rate": 0.777,
+  "games": 600
+ },
+ {
+  "set": "Garchomp, Sash Scale Shot",
+  "speed": 169,
+  "wins_1v1": 0.42,
+  "losses_1v1": 0.4,
+  "team_rate": 0.765,
+  "games": 600
+ },
+ {
+  "set": "Garchomp, Scarf",
+  "speed": 253,
+  "wins_1v1": 0.34,
+  "losses_1v1": 0.54,
+  "team_rate": 0.773,
+  "games": 600
+ },
+ {
+  "set": "Salamence, Mega Dragon Dance",
+  "speed": 172,
+  "wins_1v1": 0.38,
+  "losses_1v1": 0.49,
+  "team_rate": 0.757,
+  "games": 600
+ },
+ {
+  "set": "Salamence, Life Orb special",
+  "speed": 120,
+  "wins_1v1": 0.42,
+  "losses_1v1": 0.44,
+  "team_rate": 0.757,
+  "games": 600
+ },
+ {
+  "set": "Salamence, Scarf",
+  "speed": 250,
+  "wins_1v1": 0.41,
+  "losses_1v1": 0.54,
+  "team_rate": 0.758,
+  "games": 600
+ },
+ {
+  "set": "Meowscarada, Sash",
+  "speed": 192,
+  "wins_1v1": 0.55,
+  "losses_1v1": 0.36,
+  "team_rate": 0.747,
+  "games": 600
+ },
+ {
+  "set": "Meowscarada, Scarf",
+  "speed": 288,
+  "wins_1v1": 0.54,
+  "losses_1v1": 0.44,
+  "team_rate": 0.772,
+  "games": 600
+ },
+ {
+  "set": "Meowscarada, Life Orb",
+  "speed": 192,
+  "wins_1v1": 0.48,
+  "losses_1v1": 0.49,
+  "team_rate": 0.767,
+  "games": 600
+ }
+]

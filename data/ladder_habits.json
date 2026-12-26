@@ -1,0 +1,236 @@
+{
+"feats": [
+"t1",
+"thr",
+"hits",
+"fast",
+"low",
+"prot"
+],
+"kinds": [
+"switch",
+"protect",
+"setup",
+"status",
+"attack"
+],
+"replays": 1097,
+"decisions": 18453,
+"total": {
+"switch": 2317,
+"attack": 13318,
+"status": 1551,
+"setup": 1166,
+"protect": 101
+},
+"cells": {
+"000000": {
+"attack": 2635,
+"status": 394,
+"switch": 312,
+"protect": 31,
+"setup": 395
+},
+"000001": {
+"status": 9,
+"attack": 7,
+"switch": 10,
+"protect": 6
+},
+"000010": {
+"switch": 97,
+"attack": 366,
+"protect": 6,
+"status": 46,
+"setup": 16
+},
+"000011": {
+"status": 3,
+"switch": 1
+},
+"000100": {
+"attack": 2353,
+"switch": 297,
+"status": 335,
+"setup": 239,
+"protect": 13
+},
+"000101": {
+"attack": 6,
+"setup": 3,
+"status": 5,
+"protect": 1,
+"switch": 1
+},
+"000110": {
+"attack": 505,
+"switch": 63,
+"setup": 19,
+"status": 111,
+"protect": 2
+},
+"000111": {
+"status": 1
+},
+"001000": {
+"attack": 1305,
+"switch": 158,
+"status": 87,
+"protect": 10,
+"setup": 90
+},
+"001001": {
+"attack": 5,
+"status": 2,
+"protect": 2,
+"switch": 3
+},
+"001010": {
+"switch": 46,
+"attack": 174,
+"status": 32,
+"setup": 18
+},
+"001011": {
+"protect": 2
+},
+"001100": {
+"status": 55,
+"attack": 951,
+"setup": 83,
+"switch": 49,
+"protect": 7
+},
+"001101": {
+"attack": 4,
+"switch": 1,
+"status": 1
+},
+"001110": {
+"status": 29,
+"attack": 130,
+"switch": 30,
+"setup": 2,
+"protect": 1
+},
+"010000": {
+"attack": 649,
+"switch": 300,
+"status": 112,
+"setup": 40,
+"protect": 4
+},
+"010001": {
+"switch": 2,
+"protect": 1,
+"status": 2
+},
+"010010": {
+"attack": 110,
+"status": 15,
+"switch": 39,
+"setup": 1
+},
+"010100": {
+"attack": 1264,
+"switch": 291,
+"setup": 82,
+"status": 79,
+"protect": 4
+},
+"010101": {
+"switch": 2,
+"setup": 1,
+"attack": 1
+},
+"010110": {
+"attack": 244,
+"switch": 43,
+"protect": 3,
+"status": 42,
+"setup": 4
+},
+"010111": {
+"status": 1
+},
+"011000": {
+"attack": 578,
+"switch": 139,
+"status": 8,
+"setup": 30
+},
+"011010": {
+"attack": 88,
+"switch": 23,
+"status": 2
+},
+"011100": {
+"attack": 424,
+"setup": 26,
+"switch": 66,
+"status": 27,
+"protect": 2
+},
+"011101": {
+"attack": 1
+},
+"011110": {
+"attack": 50,
+"switch": 12,
+"status": 5
+},
+"100000": {
+"status": 27,
+"attack": 317,
+"switch": 53,
+"setup": 19,
+"protect": 3
+},
+"100100": {
+"attack": 254,
+"setup": 39,
+"switch": 50,
+"status": 29,
+"protect": 1
+},
+"101000": {
+"attack": 259,
+"switch": 32,
+"setup": 18,
+"status": 17
+},
+"101100": {
+"attack": 141,
+"status": 26,
+"setup": 10,
+"switch": 13
+},
+"110000": {
+"switch": 74,
+"attack": 69,
+"status": 20,
+"setup": 7,
+"protect": 1
+},
+"110100": {
+"switch": 64,
+"attack": 255,
+"setup": 17,
+"status": 13
+},
+"111000": {
+"switch": 35,
+"attack": 87,
+"status": 5,
+"setup": 1
+},
+"111100": {
+"attack": 86,
+"status": 11,
+"switch": 11,
+"setup": 6,
+"protect": 1
+}
+},
+"source": "public Pokemon Showdown replays, [Gen 9 Champions] BSS Reg M-D and M-C, fetched 2026-12-17"
+}

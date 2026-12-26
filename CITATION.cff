@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Pokémon terminal"
+authors:
+  - family-names: Betts
+    given-names: Caleb
+license: CC-BY-NC-SA-4.0
+repository-code: "https://github.com/Sa-guh/pokemon-terminal"
+type: software

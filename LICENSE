@@ -1,0 +1,17 @@
+Copyright (c) 2026 Caleb Betts
+
+This work is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+International License (CC BY-NC-SA 4.0).
+
+You may share and adapt it, with credit, for non-commercial purposes, provided that what you
+build from it is shared under the same license. For commercial use, ask the author.
+
+The full legal code is at:
+https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+A summary is at:
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Not covered by this license:
+- data/showdown/ holds data from Pokémon Showdown (https://github.com/smogon/pokemon-showdown),
+  which is under the MIT License (full text in data/showdown/LICENSE).
+- Pokémon names, data and images belong to Nintendo, Game Freak and The Pokémon Company.
